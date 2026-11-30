@@ -44,13 +44,13 @@
 #if defined(__has_include) && __has_include("secrets.h")
   #include "secrets.h"
 #else
-  // Fallback placeholders when secrets.h is not present (replace before flashing)
-  #define WIFI_SSID                "YOUR_WIFI_SSID"
-  #define WIFI_PASSWORD            "YOUR_WIFI_PASSWORD"
-  #define FIREBASE_API_KEY         "YOUR_FIREBASE_API_KEY"
-  #define FIREBASE_DATABASE_URL    "https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com"
+  // Built-in configuration when secrets.h is not in the same sketch folder
+  #define WIFI_SSID                "Oppo A77s"
+  #define WIFI_PASSWORD            "9080061674"
+  #define FIREBASE_API_KEY         "AIzaSyClHJ3cKGN8gbm3_kwCjDMfEQpykn9lhTE"
+  #define FIREBASE_DATABASE_URL    "https://gobardhan-iot-default-rtdb.asia-southeast1.firebasedatabase.app"
   #define FIREBASE_DEVICE_EMAIL    "esp32_01@gobardhan.local"
-  #define FIREBASE_DEVICE_PASSWORD "YOUR_DEVICE_ACCOUNT_PASSWORD"
+  #define FIREBASE_DEVICE_PASSWORD "927624BEC066"
   #define DEVICE_ID                "esp32_01"
   #define FIRMWARE_VERSION         "4.0-WIFI-FIREBASE"
 #endif
