@@ -96,3 +96,18 @@ export function getDevicePaths(deviceId = DEVICE_ID) {
     uploadInterval: `${base}/configuration/upload_interval`,
   };
 }
+
+/**
+ * Canonical Firebase RTDB paths for users, access requests, and per-user telemetry logs.
+ */
+export function getUserPaths() {
+  return {
+    users: `${DB_ROOT}/users`,
+    user: (username) => `${DB_ROOT}/users/${username}`,
+    signupRequests: `${DB_ROOT}/signup_requests`,
+    signupRequest: (requestId) => `${DB_ROOT}/signup_requests/${requestId}`,
+    userLogsRoot: `${DB_ROOT}/user_logs`,
+    userLogs: (username) => `${DB_ROOT}/user_logs/${username}`,
+    userLogRecord: (username, recordId) => `${DB_ROOT}/user_logs/${username}/${recordId}`,
+  };
+}

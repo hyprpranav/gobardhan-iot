@@ -1,13 +1,15 @@
 /**
- * charts.js — GOBARDHAN Live History Charts
- * Uses Chart.js to display recent sensor readings (last 30 points)
+ * charts.js — GOBARDHAN Live History & Analytics Charts
+ * Uses Chart.js for live sensor trends (last 30 points) + Day/Time Analytics (Bar & Pie).
  */
 
-import { fmt } from './utils.js';
+import { fmt, calcFillPercent, methanStatus } from './utils.js';
 
 const MAX_POINTS = 30;
 
 let chart = null;
+let analyticsBarChart = null;
+let analyticsPieChart = null;
 const labels = [];
 const seenTimestamps = new Set();
 
@@ -21,29 +23,25 @@ const datasets = {
 };
 
 /**
- * Initialize the Chart.js chart on the given canvas element
+ * Initialize the live Chart.js line chart
  */
 export function initChart(canvasEl) {
-  if (!canvasEl) return;
-  if (typeof Chart === 'undefined') {
-    console.warn('Chart.js not loaded');
-    return;
-  }
+  if (!canvasEl || typeof Chart === 'undefined') return;
 
   chart = new Chart(canvasEl, {
     type: 'line',
     data: {
       labels,
       datasets: Object.values(datasets).map((ds) => ({
-        label:        ds.label,
-        data:         ds.data,
-        borderColor:  ds.color,
+        label:           ds.label,
+        data:            ds.data,
+        borderColor:     ds.color,
         backgroundColor: ds.color + '18',
-        borderWidth:  2,
-        pointRadius:  2,
+        borderWidth:     2,
+        pointRadius:     2,
         pointHoverRadius: 4,
-        tension:      0.4,
-        fill:         false,
+        tension:         0.4,
+        fill:            false,
       })),
     },
     options: {
@@ -52,9 +50,7 @@ export function initChart(canvasEl) {
       animation:           { duration: 400 },
       interaction:         { mode: 'index', intersect: false },
       plugins: {
-        legend: {
-          display: false, // Using custom legend in HTML
-        },
+        legend: { display: false },
         tooltip: {
           backgroundColor: '#1f2937',
           titleFont:       { size: 11, weight: '600' },
@@ -65,11 +61,11 @@ export function initChart(canvasEl) {
       },
       scales: {
         x: {
-          grid:  { color: '#f3f4f6' },
+          grid:  { color: 'rgba(156, 163, 175, 0.16)' },
           ticks: { color: '#9ca3af', font: { size: 10 }, maxTicksLimit: 8 },
         },
         y: {
-          grid:  { color: '#f3f4f6' },
+          grid:  { color: 'rgba(156, 163, 175, 0.16)' },
           ticks: { color: '#9ca3af', font: { size: 10 } },
         },
       },
@@ -79,8 +75,6 @@ export function initChart(canvasEl) {
 
 /**
  * Push a new data point into the chart history (deduplicated by timestamp)
- * @param {object} sensorData — processed sensor values
- * @param {number} slurryLevelPct — calculated fill %
  */
 export function pushDataPoint(sensorData, slurryLevelPct) {
   if (!chart || !sensorData) return;
@@ -116,12 +110,214 @@ function _push(key, value) {
 }
 
 /**
- * Destroy the chart (called on logout/unmount)
+ * Compute Day + Time-of-Day averages & distribution for Analytics.
+ */
+export function computeAnalytics(records = [], drumHeight = 80) {
+  if (!records || records.length === 0) {
+    return {
+      total: 0,
+      avgMethane: 0,
+      avgSlurry: 0,
+      avgSlurryTemp: 0,
+      avgPressure: 0,
+      slotAverages: [],
+      daySlotRows: [],
+      distribution: { LOW: 0, NORMAL: 0, HIGH: 0, DANGER: 0 },
+    };
+  }
+
+  const slotOrder = ['Morning (05-12)', 'Afternoon (12-17)', 'Evening (17-21)', 'Night (21-05)'];
+  const getSlot = (hour) => {
+    if (hour >= 5 && hour < 12) return slotOrder[0];
+    if (hour >= 12 && hour < 17) return slotOrder[1];
+    if (hour >= 17 && hour < 21) return slotOrder[2];
+    return slotOrder[3];
+  };
+
+  const slotAcc = new Map();
+  slotOrder.forEach((s) => slotAcc.set(s, { slot: s, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0 }));
+
+  const daySlotAcc = new Map();
+  const distribution = { LOW: 0, NORMAL: 0, HIGH: 0, DANGER: 0 };
+
+  let sumMethane = 0;
+  let sumSlurry = 0;
+  let sumTemp = 0;
+  let sumPressure = 0;
+
+  for (const r of records) {
+    const ts = Number(r.timestamp) || Date.now();
+    const d = new Date(ts);
+    const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const slot = getSlot(d.getHours());
+
+    const methane = Number(r.methane) || 0;
+    const slurry = calcFillPercent(Number(r.distance) || 0, drumHeight);
+    const temp = Number(r.slurryTemp) || 0;
+    const pressure = Number(r.pressure) || 1013.25;
+
+    sumMethane += methane;
+    sumSlurry += slurry;
+    sumTemp += temp;
+    sumPressure += pressure;
+
+    const st = methanStatus(methane).label;
+    distribution[st] = (distribution[st] || 0) + 1;
+
+    const sEntry = slotAcc.get(slot);
+    sEntry.count += 1;
+    sEntry.methane += methane;
+    sEntry.slurry += slurry;
+    sEntry.temp += temp;
+    sEntry.pressure += pressure;
+
+    const dsKey = `${dayStr}|${slot}`;
+    if (!daySlotAcc.has(dsKey)) {
+      daySlotAcc.set(dsKey, { day: dayStr, slot, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0 });
+    }
+    const dsEntry = daySlotAcc.get(dsKey);
+    dsEntry.count += 1;
+    dsEntry.methane += methane;
+    dsEntry.slurry += slurry;
+    dsEntry.temp += temp;
+    dsEntry.pressure += pressure;
+  }
+
+  const n = records.length;
+  const slotAverages = slotOrder.map((s) => {
+    const e = slotAcc.get(s);
+    return {
+      slot: s,
+      count: e.count,
+      avgMethane: e.count ? +(e.methane / e.count).toFixed(1) : 0,
+      avgSlurry: e.count ? +(e.slurry / e.count).toFixed(1) : 0,
+      avgTemp: e.count ? +(e.temp / e.count).toFixed(1) : 0,
+      avgPressure: e.count ? +(e.pressure / e.count).toFixed(1) : 0,
+    };
+  });
+
+  const daySlotRows = Array.from(daySlotAcc.values())
+    .map((e) => ({
+      day: e.day,
+      slot: e.slot,
+      count: e.count,
+      avgMethane: +(e.methane / e.count).toFixed(1),
+      avgSlurry: +(e.slurry / e.count).toFixed(1),
+      avgTemp: +(e.temp / e.count).toFixed(1),
+      avgPressure: +(e.pressure / e.count).toFixed(1),
+    }))
+    .sort((a, b) => b.day.localeCompare(a.day));
+
+  return {
+    total: n,
+    avgMethane: +(sumMethane / n).toFixed(1),
+    avgSlurry: +(sumSlurry / n).toFixed(1),
+    avgSlurryTemp: +(sumTemp / n).toFixed(1),
+    avgPressure: +(sumPressure / n).toFixed(1),
+    slotAverages,
+    daySlotRows,
+    distribution,
+  };
+}
+
+/**
+ * Render Day/Time Bar Chart and Status Distribution Pie Chart.
+ */
+export function renderAnalyticsCharts(barCanvas, pieCanvas, analytics) {
+  if (typeof Chart === 'undefined') return;
+
+  if (analyticsBarChart) {
+    analyticsBarChart.destroy();
+    analyticsBarChart = null;
+  }
+  if (analyticsPieChart) {
+    analyticsPieChart.destroy();
+    analyticsPieChart = null;
+  }
+
+  const tickColor = '#9ca3af';
+  const gridColor = 'rgba(156, 163, 175, 0.18)';
+
+  if (barCanvas) {
+    analyticsBarChart = new Chart(barCanvas, {
+      type: 'bar',
+      data: {
+        labels: analytics.slotAverages.map((s) => s.slot.split(' ')[0]),
+        datasets: [
+          {
+            label: 'Avg Methane (÷10)',
+            data: analytics.slotAverages.map((s) => +(s.avgMethane / 10).toFixed(1)),
+            backgroundColor: 'rgba(217, 119, 6, 0.78)',
+            borderRadius: 6,
+          },
+          {
+            label: 'Avg Slurry (%)',
+            data: analytics.slotAverages.map((s) => s.avgSlurry),
+            backgroundColor: 'rgba(22, 163, 74, 0.78)',
+            borderRadius: 6,
+          },
+          {
+            label: 'Avg Temp (°C)',
+            data: analytics.slotAverages.map((s) => s.avgTemp),
+            backgroundColor: 'rgba(3, 105, 161, 0.78)',
+            borderRadius: 6,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { labels: { color: tickColor, font: { size: 11 } } },
+        },
+        scales: {
+          x: { grid: { color: gridColor }, ticks: { color: tickColor } },
+          y: { grid: { color: gridColor }, ticks: { color: tickColor }, beginAtZero: true },
+        },
+      },
+    });
+  }
+
+  if (pieCanvas) {
+    const d = analytics.distribution;
+    analyticsPieChart = new Chart(pieCanvas, {
+      type: 'doughnut',
+      data: {
+        labels: ['Low Methane', 'Normal', 'High (Warning)', 'Danger'],
+        datasets: [
+          {
+            data: [d.LOW || 0, d.NORMAL || 0, d.HIGH || 0, d.DANGER || 0],
+            backgroundColor: ['#4ade80', '#16a34a', '#d97706', '#dc2626'],
+            borderWidth: 0,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { color: tickColor, font: { size: 11 } } },
+        },
+      },
+    });
+  }
+}
+
+/**
+ * Destroy all charts (called on logout/unmount)
  */
 export function destroyChart() {
   if (chart) {
     chart.destroy();
     chart = null;
+  }
+  if (analyticsBarChart) {
+    analyticsBarChart.destroy();
+    analyticsBarChart = null;
+  }
+  if (analyticsPieChart) {
+    analyticsPieChart.destroy();
+    analyticsPieChart = null;
   }
   labels.length = 0;
   seenTimestamps.clear();

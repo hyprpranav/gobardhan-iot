@@ -3,10 +3,21 @@
  * Dual-Mode Architecture:
  *   - MODE 1 (PRIMARY): Wi-Fi + Firebase Realtime Database
  *   - MODE 2 (BACKUP):  High-Speed USB Web Serial (115200 Baud)
+ * Role-Aware Features:
+ *   - Permanent Admin: Requests Corner, Users Corner (View/Edit/Reset/Delete), Analytics (per-user & global), Profile & Theme
+ *   - Users: Sensors, Controls, Live History, Personal Analytics, Profile & Theme
  */
 
 import * as connMgr from './connectionManager.js';
-import { initChart, pushDataPoint, destroyChart } from './charts.js';
+import * as fbService from './firebaseService.js';
+import * as auth from './auth.js';
+import {
+  initChart,
+  pushDataPoint,
+  computeAnalytics,
+  renderAnalyticsCharts,
+  destroyChart,
+} from './charts.js';
 import {
   calcFillPercent, methanStatus, pressureStatus, slurryStatus,
   tempStatus, estimateGasProductionHours, fmt, formatTime, formatDateTime, timeSince,
@@ -18,6 +29,7 @@ let drumHeight = 80; // cm — configurable
 let sensorData = null;
 let clockTimer = null;
 let _unsubs = [];
+let _lastUserLogWriteMs = 0;
 
 // Deduplicated history store keyed by recordId
 const _historyMap = new Map();
@@ -26,6 +38,11 @@ let _historyDateFilter = '';
 let _historyLoading = false;
 let _historyError = null;
 let _oldestLoadedTs = null;
+
+// Admin & Analytics caches
+let _cachedUsers = [];
+let _cachedRequests = [];
+let _activeModalUser = null;
 
 // ---- Icons (inline SVG strings from Lucide) ----
 const icons = {
@@ -45,14 +62,42 @@ const icons = {
   logout: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15M12 9l-3 3m0 0 3 3m-3-3h12.75"/></svg>`,
   valve: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>`,
   refresh: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>`,
+  users: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z"/></svg>`,
+  inbox: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 13.5h3.86a2.25 2.25 0 0 1 2.012 1.244l.256.512a2.25 2.25 0 0 0 2.013 1.244h3.218a2.25 2.25 0 0 0 2.013-1.244l.256-.512a2.25 2.25 0 0 1 2.013-1.244h3.859m-19.5.338V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18v-4.162c0-.224-.034-.447-.1-.661L19.24 5.338a2.25 2.25 0 0 0-2.15-1.588H6.911a2.25 2.25 0 0 0-2.15 1.588L2.35 13.177a2.25 2.25 0 0 0-.1.661Z"/></svg>`,
+  user: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"/></svg>`,
+  palette: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.098 19.902a3.75 3.75 0 0 0 5.304 0l6.401-6.402M6.75 21A3.75 3.75 0 0 1 3 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 0 0 3.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008Z"/></svg>`,
+  bar: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 14.25v2.25m3-4.5v4.5m3-6.75v6.75m3-9v9M6 20.25h12A2.25 2.25 0 0 0 20.25 18V6A2.25 2.25 0 0 0 18 3.75H6A2.25 2.25 0 0 0 3.75 6v12A2.25 2.25 0 0 0 6 20.25Z"/></svg>`,
 };
 
-// ---- Build the dashboard HTML (preserving original UI design & structure) ----
+// ---- Theme Helper ----
+function _getCurrentTheme() {
+  return document.documentElement.getAttribute('data-theme') || localStorage.getItem('gobardhan_theme') || 'light';
+}
+
+function _applyTheme(theme) {
+  const valid = ['light', 'dark', 'forest'].includes(theme) ? theme : 'light';
+  document.documentElement.setAttribute('data-theme', valid);
+  localStorage.setItem('gobardhan_theme', valid);
+  document.querySelectorAll('.theme-option-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.themeChoice === valid);
+  });
+  const topBtn = document.getElementById('btn-theme-cycle');
+  if (topBtn) {
+    const labelMap = { light: 'Light', dark: 'Dark', forest: 'Forest' };
+    topBtn.innerHTML = `${icons.palette} <span>${labelMap[valid]}</span>`;
+  }
+}
+
+// ---- Build the dashboard HTML ----
 export function renderDashboard(container, onLogout) {
   _historyMap.clear();
   _oldestLoadedTs = null;
   _historyError = null;
   _historyLoading = true;
+  _lastUserLogWriteMs = 0;
+
+  const session = auth.getSession() || { username: 'admin', name: 'Administrator', email: 'admin@gobardhan.local', regNo: 'ADMIN-001', role: 'admin', permanent: true };
+  const adminMode = session.role === 'admin';
 
   container.innerHTML = `
     <!-- Sidebar -->
@@ -67,7 +112,7 @@ export function renderDashboard(container, onLogout) {
 
       <nav class="sidebar__nav">
         <div class="sidebar__section-label">Overview</div>
-        <button class="sidebar__nav-item active" data-section="overview">
+        <button class="sidebar__nav-item active" data-section="connection">
           ${icons.activity} Overview
         </button>
         <button class="sidebar__nav-item" data-section="sensors">
@@ -79,14 +124,40 @@ export function renderDashboard(container, onLogout) {
         <button class="sidebar__nav-item" data-section="history">
           ${icons.chart} Live History
         </button>
+        <button class="sidebar__nav-item" data-section="analytics">
+          ${icons.bar} Analytics
+        </button>
 
         <div class="sidebar__section-label">Hardware Link</div>
         <button class="sidebar__nav-item" data-section="connection">
           ${icons.connect} Cloud &amp; USB Link
         </button>
+
+        ${adminMode ? `
+        <div class="sidebar__section-label">Admin Management</div>
+        <button class="sidebar__nav-item" data-section="requests">
+          ${icons.inbox} Requests Corner
+          <span class="nav-badge hidden" id="req-badge-count">0</span>
+        </button>
+        <button class="sidebar__nav-item" data-section="users">
+          ${icons.users} Users Corner
+        </button>
+        ` : ''}
+
+        <div class="sidebar__section-label">Account</div>
+        <button class="sidebar__nav-item" data-section="profile">
+          ${icons.user} Profile &amp; Theme
+        </button>
       </nav>
 
       <div class="sidebar__footer">
+        <div class="sidebar__user-chip">
+          <div class="sidebar__user-name" id="sidebar-user-name">${_escapeHtml(session.name)}</div>
+          <div class="sidebar__user-meta">
+            <span>@${_escapeHtml(session.username)}</span>
+            <span class="role-pill ${adminMode ? 'admin' : 'user'}">${adminMode ? 'ADMIN' : 'USER'}</span>
+          </div>
+        </div>
         <div class="sidebar__connection">
           <div class="sidebar__connection-label">Connection Status</div>
           <div class="connection-status" id="sidebar-status">
@@ -108,11 +179,12 @@ export function renderDashboard(container, onLogout) {
     <div class="dashboard-content">
       <!-- Top Bar -->
       <header class="dashboard-topbar">
-        <button class="topbar-hamburger" id="topbar-hamburger">${icons.menu}</button>
+        <button class="topbar-hamburger" id="topbar-hamburger" aria-label="Open menu">${icons.menu}</button>
         <div class="topbar-title">
           <h1>GOBARDHAN CONTROL CENTER</h1>
           <p id="topbar-subtitle">Continuous Real-Time Biogas Monitoring (Wi-Fi + Firebase Cloud Primary)</p>
         </div>
+        <button class="btn-theme-cycle" id="btn-theme-cycle" title="Switch Theme">${icons.palette} <span>Light</span></button>
         <span class="topbar-time" id="topbar-clock">--:--:--</span>
       </header>
 
@@ -133,67 +205,39 @@ export function renderDashboard(container, onLogout) {
               </span>
             </div>
 
-            <div class="connection-form" style="display:flex; flex-direction:column; gap:12px;">
-              <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                <button class="btn-connect" id="btn-connect-firebase" style="flex:1; min-width:220px; padding:14px 20px; font-size:0.95rem; font-weight:700; letter-spacing:0.4px; justify-content:center;">
+            <div class="connection-form">
+              <div class="connection-btn-row">
+                <button class="btn-connect" id="btn-connect-firebase">
                   ${icons.activity} USE FIREBASE CLOUD (PRIMARY)
                 </button>
-                <button class="btn-connect" id="btn-connect-port" style="flex:1; min-width:220px; padding:14px 20px; font-size:0.95rem; font-weight:700; letter-spacing:0.4px; justify-content:center; background:var(--clr-gray-700);">
+                <button class="btn-connect btn-connect--usb" id="btn-connect-port">
                   ${icons.connect} CONNECT ESP32 (USB BACKUP)
                 </button>
-                <button class="btn-danger hidden" id="btn-disconnect" style="padding:12px 20px;">
+                <button class="btn-danger hidden" id="btn-disconnect">
                   ${icons.power} DISCONNECT USB PORT
                 </button>
               </div>
             </div>
 
-            <!-- Helpful Tips for Dual Mode Operation -->
-            <div style="margin-top:14px; padding:12px 16px; background:rgba(22, 163, 74, 0.08); border-left:4px solid #16a34a; border-radius:6px; font-size:0.85rem; line-height:1.5; color:var(--clr-gray-700);">
-              <strong style="color:#166534; display:block; margin-bottom:4px;">⚡ Dual-Mode Connectivity Guide:</strong>
-              <ul style="margin:4px 0 0 18px; padding:0;">
+            <div class="dual-mode-tips">
+              <strong class="dual-mode-tips__title">⚡ Dual-Mode Connectivity Guide:</strong>
+              <ul>
                 <li><strong>Primary (Wi-Fi + Firebase):</strong> ESP32 automatically uploads sensor telemetry and executes commands over Firebase Realtime Database without USB cables.</li>
                 <li><strong>Backup (USB Serial):</strong> If Wi-Fi/Firebase is unavailable, click <em>CONNECT ESP32 (USB BACKUP)</em> in Chrome/Edge (close Arduino IDE Serial Monitor first).</li>
                 <li><strong>Exclusive Transport:</strong> The Connection Manager prevents conflicting simultaneous streams and duplicate dashboard updates.</li>
               </ul>
             </div>
 
-            <div class="connection-info-grid" id="conn-info-grid" style="margin-top:14px;">
-              <div class="connection-info-item">
-                <label>Active Mode</label>
-                <span id="ci-mode">Wi-Fi + Firebase Cloud</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Wi-Fi Status</label>
-                <span id="ci-wifi">Checking…</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Firebase Status</label>
-                <span id="ci-firebase">Connecting…</span>
-              </div>
-              <div class="connection-info-item">
-                <label>ESP32 Status</label>
-                <span id="ci-esp32">ESP32 Offline</span>
-              </div>
-              <div class="connection-info-item">
-                <label>USB Status</label>
-                <span id="ci-usb">USB Disconnected</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Data Stream</label>
-                <span id="ci-status">Waiting for data…</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Command Status</label>
-                <span id="ci-cmd-status">Idle</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Last Packet</label>
-                <span id="ci-last-update">—</span>
-              </div>
-              <div class="connection-info-item">
-                <label>Packets Received</label>
-                <span id="ci-packet-count">0</span>
-              </div>
+            <div class="connection-info-grid" id="conn-info-grid">
+              <div class="connection-info-item"><label>Active Mode</label><span id="ci-mode">Wi-Fi + Firebase Cloud</span></div>
+              <div class="connection-info-item"><label>Wi-Fi Status</label><span id="ci-wifi">Checking…</span></div>
+              <div class="connection-info-item"><label>Firebase Status</label><span id="ci-firebase">Connecting…</span></div>
+              <div class="connection-info-item"><label>ESP32 Status</label><span id="ci-esp32">ESP32 Offline</span></div>
+              <div class="connection-info-item"><label>USB Status</label><span id="ci-usb">USB Disconnected</span></div>
+              <div class="connection-info-item"><label>Data Stream</label><span id="ci-status">Waiting for data…</span></div>
+              <div class="connection-info-item"><label>Command Status</label><span id="ci-cmd-status">Idle</span></div>
+              <div class="connection-info-item"><label>Last Packet</label><span id="ci-last-update">—</span></div>
+              <div class="connection-info-item"><label>Packets Received</label><span id="ci-packet-count">0</span></div>
             </div>
 
             <div class="connection-error hidden" id="conn-error">
@@ -231,9 +275,7 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Alert Section -->
-        <section class="alert-section" id="alert-section">
-          <!-- Dynamic alerts rendered here -->
-        </section>
+        <section class="alert-section" id="alert-section"></section>
 
         <!-- Sensor Grid -->
         <div class="section-title">
@@ -381,7 +423,6 @@ export function renderDashboard(container, onLogout) {
           ${icons.wrench} Actuator Controls
         </div>
         <section class="controls-grid" id="section-controls">
-
           <!-- Stirrer -->
           <div class="control-card">
             <div class="control-card__header">
@@ -435,7 +476,6 @@ export function renderDashboard(container, onLogout) {
               ${icons.valve} OPEN OUTLET
             </button>
           </div>
-
         </section>
 
         <!-- Live History Chart + Historical Data Table -->
@@ -445,8 +485,8 @@ export function renderDashboard(container, onLogout) {
         <section class="charts-section" id="section-history">
           <div class="charts-header">
             <div>
-              <div style="font-size:0.875rem;font-weight:700;color:var(--clr-gray-700)">Sensor Trends</div>
-              <div style="font-size:0.75rem;color:var(--clr-gray-400)">Real-time continuous readings from Firebase Cloud or USB Serial</div>
+              <div class="panel-subtitle">Sensor Trends</div>
+              <div class="panel-caption">Real-time continuous readings from Firebase Cloud or USB Serial</div>
             </div>
             <div class="charts-legend">
               <div class="legend-item"><span class="legend-dot" style="background:#166534"></span>Slurry Temp</div>
@@ -513,6 +553,210 @@ export function renderDashboard(container, onLogout) {
           </div>
         </section>
 
+        <!-- Day & Time Analytics Section (Admin & Users) -->
+        <div class="section-title">
+          ${icons.bar} Day &amp; Time Analytics
+        </div>
+        <section class="panel-card" id="section-analytics">
+          <div class="panel-card__header">
+            <div>
+              <div class="panel-subtitle">Calculated Averages &amp; Distribution</div>
+              <div class="panel-caption" id="analytics-scope-desc">
+                ${adminMode ? 'Inspect global ESP32 history or select any user\'s recorded session data.' : `Viewing recorded analytics for @${_escapeHtml(session.username)}`}
+              </div>
+            </div>
+            <div class="analytics-controls">
+              <label class="history-control-label">
+                Data Scope:
+                <select id="analytics-user-select" class="history-select">
+                  ${adminMode ? `<option value="__global__">Global Device (esp32_01)</option>` : ''}
+                  <option value="${_escapeHtml(session.username)}" ${!adminMode ? 'selected' : ''}>My Session (@${_escapeHtml(session.username)})</option>
+                  ${!adminMode ? `<option value="__global__">Global Device (esp32_01)</option>` : ''}
+                </select>
+              </label>
+              <button class="btn-history" id="btn-refresh-analytics">${icons.refresh} Refresh</button>
+            </div>
+          </div>
+
+          <div class="analytics-kpi-grid">
+            <div class="analytics-kpi">
+              <span class="analytics-kpi__label">Readings Analyzed</span>
+              <strong class="analytics-kpi__value" id="an-total">0</strong>
+            </div>
+            <div class="analytics-kpi">
+              <span class="analytics-kpi__label">Avg Methane (ADC)</span>
+              <strong class="analytics-kpi__value" id="an-methane">—</strong>
+            </div>
+            <div class="analytics-kpi">
+              <span class="analytics-kpi__label">Avg Slurry Fill</span>
+              <strong class="analytics-kpi__value" id="an-slurry">—</strong>
+            </div>
+            <div class="analytics-kpi">
+              <span class="analytics-kpi__label">Avg Slurry Temp</span>
+              <strong class="analytics-kpi__value" id="an-temp">—</strong>
+            </div>
+          </div>
+
+          <div class="analytics-charts-grid">
+            <div class="analytics-chart-card">
+              <div class="analytics-chart-title">Time-of-Day Averages (Bar Chart)</div>
+              <div class="analytics-chart-box"><canvas id="analytics-bar-chart"></canvas></div>
+            </div>
+            <div class="analytics-chart-card">
+              <div class="analytics-chart-title">Methane Level Distribution (Pie Chart)</div>
+              <div class="analytics-chart-box"><canvas id="analytics-pie-chart"></canvas></div>
+            </div>
+          </div>
+
+          <div class="history-table-wrap" style="margin-top:var(--space-4);">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Time Slot</th>
+                  <th>Samples</th>
+                  <th>Avg Methane</th>
+                  <th>Avg Slurry %</th>
+                  <th>Avg Pressure</th>
+                  <th>Avg Slurry Temp</th>
+                </tr>
+              </thead>
+              <tbody id="analytics-day-tbody">
+                <tr><td colspan="7" class="history-empty">No analytics data yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        ${adminMode ? `
+        <!-- Admin: Requests Corner -->
+        <div class="section-title">
+          ${icons.inbox} Requests Corner (Admin)
+        </div>
+        <section class="panel-card" id="section-requests">
+          <div class="panel-card__header">
+            <div>
+              <div class="panel-subtitle">Pending Access Requests</div>
+              <div class="panel-caption">Approve or decline new user sign-up requests before they can access the dashboard.</div>
+            </div>
+            <button class="btn-history" id="btn-refresh-requests">${icons.refresh} Refresh</button>
+          </div>
+          <div class="history-table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Register No</th>
+                  <th>Username (Permanent)</th>
+                  <th>Email (Permanent)</th>
+                  <th>Requested</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="requests-tbody">
+                <tr><td colspan="6" class="history-empty">Loading pending requests…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Admin: Users Corner -->
+        <div class="section-title">
+          ${icons.users} Users Corner (Admin)
+        </div>
+        <section class="panel-card" id="section-users">
+          <div class="panel-card__header">
+            <div>
+              <div class="panel-subtitle">Registered Users &amp; Permanent Admin</div>
+              <div class="panel-caption">View details, edit editable profile info, reset passwords, or remove non-permanent users.</div>
+            </div>
+            <button class="btn-history" id="btn-refresh-users">${icons.refresh} Refresh</button>
+          </div>
+          <div class="history-table-wrap">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Register No</th>
+                  <th>Username</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="users-tbody">
+                <tr><td colspan="6" class="history-empty">Loading users…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        ` : ''}
+
+        <!-- Profile & Theme Switcher (Both Admin & Users) -->
+        <div class="section-title">
+          ${icons.user} Profile &amp; Appearance
+        </div>
+        <section class="profile-grid" id="section-profile">
+          <div class="panel-card">
+            <div class="panel-subtitle">My Profile Details</div>
+            <div class="panel-caption" style="margin-bottom:var(--space-4);">Username and Email ID are permanent and cannot be modified.</div>
+            <form id="profile-details-form">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label class="form-label" for="prof-username">Username (Permanent)</label>
+                  <input type="text" id="prof-username" class="form-input form-input--locked" value="${_escapeHtml(session.username)}" readonly />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="prof-email">Email ID (Permanent)</label>
+                  <input type="email" id="prof-email" class="form-input form-input--locked" value="${_escapeHtml(session.email)}" readonly />
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label class="form-label" for="prof-name">Full Name</label>
+                  <input type="text" id="prof-name" class="form-input" value="${_escapeHtml(session.name)}" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="prof-regno">Register Number</label>
+                  <input type="text" id="prof-regno" class="form-input" value="${_escapeHtml(session.regNo || '')}" required />
+                </div>
+              </div>
+              <button type="submit" class="btn-history" id="btn-save-profile">Save Profile Changes</button>
+            </form>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-subtitle">Change Password &amp; Theme</div>
+            <div class="panel-caption" style="margin-bottom:var(--space-4);">Update your login password or customize dashboard colors.</div>
+            <form id="profile-password-form">
+              <div class="form-group">
+                <label class="form-label" for="prof-cur-pwd">Current Password</label>
+                <input type="password" id="prof-cur-pwd" class="form-input" placeholder="Enter current password" required />
+              </div>
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label class="form-label" for="prof-new-pwd">New Password</label>
+                  <input type="password" id="prof-new-pwd" class="form-input" placeholder="Min 6 chars" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="prof-conf-pwd">Confirm Password</label>
+                  <input type="password" id="prof-conf-pwd" class="form-input" placeholder="Re-enter password" required />
+                </div>
+              </div>
+              <button type="submit" class="btn-history" id="btn-change-password">Update Password</button>
+            </form>
+
+            <div class="theme-picker">
+              <div class="form-label" style="margin-bottom:var(--space-2);">Dashboard Theme</div>
+              <div class="theme-options">
+                <button type="button" class="theme-option-btn" data-theme-choice="light">☀ Light</button>
+                <button type="button" class="theme-option-btn" data-theme-choice="dark">🌙 Dark</button>
+                <button type="button" class="theme-option-btn" data-theme-choice="forest">🌿 Forest</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
       </main>
     </div>
 
@@ -533,22 +777,97 @@ export function renderDashboard(container, onLogout) {
         </div>
       </div>
     </div>
+
+    <!-- Admin User View / Edit Card Modal -->
+    <div class="modal-overlay hidden" id="user-detail-modal">
+      <div class="modal-card modal-card--auth" role="dialog" aria-modal="true" aria-label="User Details">
+        <div class="modal-header" style="padding:var(--space-5) var(--space-6);">
+          <div class="modal-header__title" id="udm-title">User Details</div>
+          <div class="modal-header__sub" id="udm-subtitle">View &amp; manage user profile</div>
+        </div>
+        <div class="modal-body" style="padding:var(--space-6);">
+          <div id="udm-view-mode">
+            <div class="user-card-grid">
+              <div><label>Full Name</label><span id="udm-v-name">—</span></div>
+              <div><label>Register No</label><span id="udm-v-regno">—</span></div>
+              <div><label>Username (Permanent)</label><span id="udm-v-username" class="mono">—</span></div>
+              <div><label>Email (Permanent)</label><span id="udm-v-email" class="mono">—</span></div>
+              <div><label>Role</label><span id="udm-v-role">—</span></div>
+              <div><label>Created</label><span id="udm-v-created">—</span></div>
+            </div>
+            <div class="confirm-modal-actions" style="margin-top:var(--space-5);">
+              <button type="button" class="btn-cancel" id="udm-close-btn">Close</button>
+              <button type="button" class="btn-history" id="udm-enter-edit-btn">Edit User Details</button>
+            </div>
+          </div>
+
+          <form id="udm-edit-form" class="hidden">
+            <div class="form-group">
+              <label class="form-label">Username (Permanent)</label>
+              <input type="text" id="udm-e-username" class="form-input form-input--locked" readonly />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Email (Permanent)</label>
+              <input type="text" id="udm-e-email" class="form-input form-input--locked" readonly />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="udm-e-name">Full Name</label>
+              <input type="text" id="udm-e-name" class="form-input" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="udm-e-regno">Register Number</label>
+              <input type="text" id="udm-e-regno" class="form-input" required />
+            </div>
+            <div class="confirm-modal-actions">
+              <button type="button" class="btn-cancel" id="udm-cancel-edit-btn">Back</button>
+              <button type="submit" class="btn-history" id="udm-save-btn">Save Details</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Admin Reset Password Modal -->
+    <div class="modal-overlay hidden" id="reset-pwd-modal">
+      <div class="modal-card confirm-modal-card" role="dialog" aria-modal="true" aria-label="Reset Password">
+        <div class="modal-header" style="padding:var(--space-5);">
+          <div class="modal-header__title">Reset Password</div>
+          <div class="modal-header__sub" id="rpm-subtitle">Set a new password</div>
+        </div>
+        <div class="modal-body" style="padding:var(--space-6);">
+          <form id="rpm-form">
+            <div class="form-group">
+              <label class="form-label" for="rpm-new-pwd">New Password (min 6 chars)</label>
+              <input type="password" id="rpm-new-pwd" class="form-input" required />
+            </div>
+            <div class="confirm-modal-actions">
+              <button type="button" class="btn-cancel" id="rpm-cancel">Cancel</button>
+              <button type="submit" class="btn-history">Reset Password</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
   `;
 
+  _applyTheme(_getCurrentTheme());
   _wireEvents(onLogout);
   _startClock();
   _initChart();
 
-  // Subscribe to Connection Manager
   _unsubs.push(connMgr.onStateChange(_onStateChange));
   _unsubs.push(connMgr.onTelemetry(_handleNewPacket));
   _unsubs.push(connMgr.onHistory(_handleHistoryRecord));
   _unsubs.push(connMgr.onCommandProgress(_handleCommandProgress));
 
-  // Start Connection Manager (Primary: Wi-Fi + Firebase)
-  connMgr.start().then(() => {
+  connMgr.start().then(async () => {
     _historyLoading = false;
     _renderHistoryTable();
+    if (adminMode) {
+      await auth.ensureAdminSeeded();
+      await Promise.all([_loadAdminRequests(), _loadAdminUsers()]);
+    }
+    await _refreshAnalytics();
   }).catch((err) => {
     _historyLoading = false;
     _historyError = err?.message || 'Unable to start connection manager';
@@ -588,9 +907,7 @@ function _startClock() {
 // ---- Chart init ----
 function _initChart() {
   const canvas = document.getElementById('live-chart');
-  if (canvas) {
-    initChart(canvas);
-  }
+  if (canvas) initChart(canvas);
 }
 
 // ---- Event wiring ----
@@ -608,31 +925,37 @@ function _wireEvents(onLogout) {
     });
   });
 
+  // Theme switcher (topbar cycle + profile buttons)
+  document.getElementById('btn-theme-cycle')?.addEventListener('click', () => {
+    const order = ['light', 'dark', 'forest'];
+    const next = order[(order.indexOf(_getCurrentTheme()) + 1) % order.length];
+    _applyTheme(next);
+  });
+  document.querySelectorAll('.theme-option-btn').forEach((btn) => {
+    btn.addEventListener('click', () => _applyTheme(btn.dataset.themeChoice));
+  });
+
   document.getElementById('btn-logout')?.addEventListener('click', () => {
     cleanupDashboard();
     destroyChart();
     onLogout();
   });
 
-  // Primary Mode: Firebase Cloud
   document.getElementById('btn-connect-firebase')?.addEventListener('click', _doConnectFirebase);
-
-  // Backup Mode: USB Serial
   document.getElementById('btn-connect-port')?.addEventListener('click', _doConnectPort);
   document.getElementById('btn-disconnect')?.addEventListener('click', _doDisconnectPort);
   document.getElementById('btn-retry')?.addEventListener('click', _doRetryConnection);
 
-  // Drum height config
   document.getElementById('drum-height-input')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (!Number.isNaN(v) && v > 0) {
       drumHeight = v;
       if (sensorData) _updateUI(sensorData, false);
       _renderHistoryTable();
+      _refreshAnalytics();
     }
   });
 
-  // Upload interval config
   document.getElementById('upload-interval-select')?.addEventListener('change', async (e) => {
     const ms = Number(e.target.value);
     try {
@@ -643,7 +966,6 @@ function _wireEvents(onLogout) {
     }
   });
 
-  // History sorting & filtering
   document.getElementById('history-sort-select')?.addEventListener('change', (e) => {
     _historySort = e.target.value;
     _renderHistoryTable();
@@ -651,6 +973,39 @@ function _wireEvents(onLogout) {
   document.getElementById('btn-history-filter')?.addEventListener('click', _applyHistoryDateFilter);
   document.getElementById('btn-history-reset')?.addEventListener('click', _resetHistoryFilter);
   document.getElementById('btn-load-older')?.addEventListener('click', _loadOlderHistory);
+
+  // Analytics controls
+  document.getElementById('analytics-user-select')?.addEventListener('change', _refreshAnalytics);
+  document.getElementById('btn-refresh-analytics')?.addEventListener('click', _refreshAnalytics);
+
+  // Admin Requests & Users controls
+  document.getElementById('btn-refresh-requests')?.addEventListener('click', _loadAdminRequests);
+  document.getElementById('btn-refresh-users')?.addEventListener('click', _loadAdminUsers);
+
+  // User Detail Modal
+  document.getElementById('udm-close-btn')?.addEventListener('click', _closeUserDetailModal);
+  document.getElementById('udm-enter-edit-btn')?.addEventListener('click', () => {
+    document.getElementById('udm-view-mode')?.classList.add('hidden');
+    document.getElementById('udm-edit-form')?.classList.remove('hidden');
+  });
+  document.getElementById('udm-cancel-edit-btn')?.addEventListener('click', () => {
+    document.getElementById('udm-edit-form')?.classList.add('hidden');
+    document.getElementById('udm-view-mode')?.classList.remove('hidden');
+  });
+  document.getElementById('udm-edit-form')?.addEventListener('submit', _saveAdminUserEdit);
+  document.getElementById('user-detail-modal')?.addEventListener('click', (e) => {
+    if (e.target === document.getElementById('user-detail-modal')) _closeUserDetailModal();
+  });
+
+  // Reset Password Modal
+  document.getElementById('rpm-cancel')?.addEventListener('click', () => {
+    document.getElementById('reset-pwd-modal')?.classList.add('hidden');
+  });
+  document.getElementById('rpm-form')?.addEventListener('submit', _submitAdminPasswordReset);
+
+  // Profile Forms
+  document.getElementById('profile-details-form')?.addEventListener('submit', _saveOwnProfile);
+  document.getElementById('profile-password-form')?.addEventListener('submit', _changeOwnPassword);
 
   // Three existing Actuator Control Buttons
   document.getElementById('btn-stirrer')?.addEventListener('click', _handleStirrer);
@@ -680,11 +1035,8 @@ async function _doConnectFirebase() {
   _renderHistoryTable();
   const res = await connMgr.connectFirebasePrimary();
   _historyLoading = false;
-  if (res.ok) {
-    showToast('Switched to Wi-Fi + Firebase Cloud (Primary).', 'success');
-  } else {
-    showToast(res.error || 'Firebase connection failed.', 'error', 5000);
-  }
+  if (res.ok) showToast('Switched to Wi-Fi + Firebase Cloud (Primary).', 'success');
+  else showToast(res.error || 'Firebase connection failed.', 'error', 5000);
   _renderHistoryTable();
 }
 
@@ -693,11 +1045,8 @@ async function _doConnectPort() {
   if (btnConnect) btnConnect.disabled = true;
   try {
     const success = await connMgr.connectUsbBackup();
-    if (success) {
-      showToast('ESP32 connected via USB Serial (Backup Mode)!', 'success');
-    } else {
-      showToast('Could not open Serial Port. Close Arduino Monitor & retry.', 'error');
-    }
+    if (success) showToast('ESP32 connected via USB Serial (Backup Mode)!', 'success');
+    else showToast('Could not open Serial Port. Close Arduino Monitor & retry.', 'error');
   } catch (err) {
     showToast(err.message || 'Web Serial connection failed.', 'error', 5000);
   } finally {
@@ -712,11 +1061,8 @@ async function _doDisconnectPort() {
 
 async function _doRetryConnection() {
   const st = connMgr.getState();
-  if (st.activeMode === 'serial') {
-    await _doConnectPort();
-  } else {
-    await _doConnectFirebase();
-  }
+  if (st.activeMode === 'serial') await _doConnectPort();
+  else await _doConnectFirebase();
 }
 
 // ---- Connection State Rendering ----
@@ -730,7 +1076,6 @@ function _onStateChange(st) {
   const btnConnectUsb = document.getElementById('btn-connect-port');
   const btnDisconnectUsb = document.getElementById('btn-disconnect');
 
-  // Connection Grid Fields
   const ciMode = document.getElementById('ci-mode');
   const ciWifi = document.getElementById('ci-wifi');
   const ciFirebase = document.getElementById('ci-firebase');
@@ -749,17 +1094,11 @@ function _onStateChange(st) {
         ? 'USB Serial (Backup 115200)'
         : 'Disconnected';
   }
-
   if (ciWifi) {
-    if (st.wifiConnected === true) {
-      ciWifi.textContent = st.wifiRssi !== null ? `Wi-Fi Connected (${st.wifiRssi} dBm)` : 'Wi-Fi Connected';
-    } else if (st.wifiConnected === false) {
-      ciWifi.textContent = 'Wi-Fi Disconnected';
-    } else {
-      ciWifi.textContent = st.activeMode === 'serial' ? 'USB Mode Active' : 'Awaiting ESP32';
-    }
+    if (st.wifiConnected === true) ciWifi.textContent = st.wifiRssi !== null ? `Wi-Fi Connected (${st.wifiRssi} dBm)` : 'Wi-Fi Connected';
+    else if (st.wifiConnected === false) ciWifi.textContent = 'Wi-Fi Disconnected';
+    else ciWifi.textContent = st.activeMode === 'serial' ? 'USB Mode Active' : 'Awaiting ESP32';
   }
-
   if (ciFirebase) {
     if (st.firebaseAuth === 'unconfigured') ciFirebase.textContent = 'Not Configured';
     else if (st.firebaseAuth === 'failed') ciFirebase.textContent = 'Firebase Authentication Failed';
@@ -767,48 +1106,28 @@ function _onStateChange(st) {
     else if (st.firebaseConnected) ciFirebase.textContent = 'Firebase Connected';
     else ciFirebase.textContent = st.activeMode === 'serial' ? 'Paused (USB Active)' : 'Firebase Disconnected';
   }
-
-  if (ciEsp32) {
-    ciEsp32.textContent = st.esp32Online ? 'ESP32 Online' : 'ESP32 Offline';
-  }
-
-  if (ciUsb) {
-    ciUsb.textContent = st.usbConnected ? 'USB Connected' : 'USB Disconnected';
-  }
-
+  if (ciEsp32) ciEsp32.textContent = st.esp32Online ? 'ESP32 Online' : 'ESP32 Offline';
+  if (ciUsb) ciUsb.textContent = st.usbConnected ? 'USB Connected' : 'USB Disconnected';
   if (ciStatus) {
     if (st.uploadStatus === 'uploading') ciStatus.textContent = 'Data Uploading';
     else if (st.uploadStatus === 'success') ciStatus.textContent = 'Data Upload Successful';
     else if (st.uploadStatus === 'error') ciStatus.textContent = 'Upload Error';
     else ciStatus.textContent = st.esp32Online ? 'Listening for Telemetry' : 'Idle';
   }
-
   if (ciCmd) {
     const map = {
-      idle: 'Idle',
-      pending: 'Command Pending',
-      received: 'Command Received',
-      executing: 'Command Executing',
-      executed: 'Command Executed',
-      failed: 'Command Failed',
+      idle: 'Idle', pending: 'Command Pending', received: 'Command Received',
+      executing: 'Command Executing', executed: 'Command Executed', failed: 'Command Failed',
     };
     ciCmd.textContent = map[st.commandStatus] || 'Idle';
   }
-
-  if (ciLast) {
-    ciLast.textContent = st.lastDataTime ? formatTime(new Date(st.lastDataTime)) : '—';
-  }
-  if (ciCount) {
-    ciCount.textContent = String(st.packetCount || 0);
-  }
+  if (ciLast) ciLast.textContent = st.lastDataTime ? formatTime(new Date(st.lastDataTime)) : '—';
+  if (ciCount) ciCount.textContent = String(st.packetCount || 0);
   if (intervalSelect && st.uploadIntervalMs) {
     const val = String(st.uploadIntervalMs);
-    if ([...intervalSelect.options].some((o) => o.value === val)) {
-      intervalSelect.value = val;
-    }
+    if ([...intervalSelect.options].some((o) => o.value === val)) intervalSelect.value = val;
   }
 
-  // USB button visibility
   if (st.usbConnected) {
     btnConnectUsb?.classList.add('hidden');
     btnDisconnectUsb?.classList.remove('hidden');
@@ -817,56 +1136,39 @@ function _onStateChange(st) {
     btnDisconnectUsb?.classList.add('hidden');
   }
 
-  // Top-level Status Badge, Sidebar & Summary
   if (st.activeMode === 'serial' && st.usbConnected) {
-    if (badge) {
-      badge.className = 'connection-status-badge connected';
-      badge.innerHTML = `${icons.connect} USB CONNECTED (BACKUP)`;
-    }
+    if (badge) { badge.className = 'connection-status-badge connected'; badge.innerHTML = `${icons.connect} USB CONNECTED (BACKUP)`; }
     if (sideStatus) sideStatus.innerHTML = `<span class="status-dot connected"></span><span>ONLINE (USB)</span>`;
     if (sideIp) sideIp.textContent = 'USB SERIAL (115200)';
     if (topSubtitle) topSubtitle.textContent = 'Continuous Real-Time Biogas Monitoring (USB Serial Backup Mode)';
     if (sumStatus) { sumStatus.textContent = 'ONLINE'; sumStatus.className = 'summary-card__value green'; }
     if (sumStatusSub) sumStatusSub.textContent = 'USB Serial (115200)';
   } else if (st.activeMode === 'firebase' && st.firebaseConnected && st.esp32Online) {
-    if (badge) {
-      badge.className = 'connection-status-badge connected';
-      badge.innerHTML = `${icons.activity} FIREBASE + ESP32 ONLINE`;
-    }
+    if (badge) { badge.className = 'connection-status-badge connected'; badge.innerHTML = `${icons.activity} FIREBASE + ESP32 ONLINE`; }
     if (sideStatus) sideStatus.innerHTML = `<span class="status-dot connected"></span><span>ONLINE (CLOUD)</span>`;
     if (sideIp) sideIp.textContent = st.wifiRssi !== null ? `WIFI (${st.wifiRssi} dBm)` : 'WIFI + FIREBASE';
     if (topSubtitle) topSubtitle.textContent = 'Continuous Real-Time Biogas Monitoring (Wi-Fi + Firebase Cloud Primary)';
     if (sumStatus) { sumStatus.textContent = 'ONLINE'; sumStatus.className = 'summary-card__value green'; }
     if (sumStatusSub) sumStatusSub.textContent = 'Wi-Fi + Firebase Cloud';
   } else if (st.activeMode === 'firebase' && st.firebaseConnected && !st.esp32Online) {
-    if (badge) {
-      badge.className = 'connection-status-badge connecting';
-      badge.innerHTML = `FIREBASE CONNECTED · ESP32 OFFLINE`;
-    }
+    if (badge) { badge.className = 'connection-status-badge connecting'; badge.innerHTML = `FIREBASE CONNECTED · ESP32 OFFLINE`; }
     if (sideStatus) sideStatus.innerHTML = `<span class="status-dot connecting"></span><span>ESP32 OFFLINE</span>`;
     if (sideIp) sideIp.textContent = 'FIREBASE READY';
     if (sumStatus) { sumStatus.textContent = 'OFFLINE'; sumStatus.className = 'summary-card__value red'; }
     if (sumStatusSub) sumStatusSub.textContent = 'Firebase connected • ESP32 offline';
   } else if (st.firebaseAuth === 'authenticating') {
-    if (badge) {
-      badge.className = 'connection-status-badge connecting';
-      badge.innerHTML = `<span class="loading-spinner"></span> CONNECTING FIREBASE…`;
-    }
+    if (badge) { badge.className = 'connection-status-badge connecting'; badge.innerHTML = `<span class="loading-spinner"></span> CONNECTING FIREBASE…`; }
     if (sideStatus) sideStatus.innerHTML = `<span class="status-dot connecting"></span><span>CONNECTING</span>`;
     if (sumStatus) { sumStatus.textContent = 'CONNECTING'; sumStatus.className = 'summary-card__value yellow'; }
     if (sumStatusSub) sumStatusSub.textContent = 'Authenticating with Firebase…';
   } else {
-    if (badge) {
-      badge.className = 'connection-status-badge disconnected';
-      badge.innerHTML = st.firebaseAuth === 'failed' ? 'AUTH FAILED' : 'DISCONNECTED';
-    }
+    if (badge) { badge.className = 'connection-status-badge disconnected'; badge.innerHTML = st.firebaseAuth === 'failed' ? 'AUTH FAILED' : 'DISCONNECTED'; }
     if (sideStatus) sideStatus.innerHTML = `<span class="status-dot disconnected"></span><span>DISCONNECTED</span>`;
     if (sideIp) sideIp.textContent = st.activeMode === 'firebase' ? 'FIREBASE OFFLINE' : 'DISCONNECTED';
     if (sumStatus) { sumStatus.textContent = 'OFFLINE'; sumStatus.className = 'summary-card__value red'; }
     if (sumStatusSub) sumStatusSub.textContent = st.lastError || 'Disconnected';
   }
 
-  // Error panel
   const errBox = document.getElementById('conn-error');
   const errMsg = document.getElementById('conn-error-msg');
   if (st.lastError && errBox && errMsg) {
@@ -881,6 +1183,18 @@ function _onStateChange(st) {
 function _handleNewPacket(data) {
   sensorData = data;
   _updateUI(data, true);
+  _mirrorTelemetryToActiveUser(data);
+}
+
+function _mirrorTelemetryToActiveUser(packet) {
+  const session = auth.getSession();
+  if (!session?.username) return;
+  const now = Date.now();
+  if (now - _lastUserLogWriteMs < 4000) return;
+  _lastUserLogWriteMs = now;
+  fbService.appendUserTelemetryLog(session.username, packet).catch((err) => {
+    console.debug('[UserLog] Mirror skipped:', err?.message || err);
+  });
 }
 
 function _handleHistoryRecord(packet) {
@@ -907,6 +1221,314 @@ function _handleCommandProgress(info) {
   }
 }
 
+// ---- Analytics Logic ----
+async function _refreshAnalytics() {
+  const select = document.getElementById('analytics-user-select');
+  const scope = select?.value || '__global__';
+  let records = [];
+
+  try {
+    if (scope === '__global__') {
+      if (_historyMap.size > 0) {
+        records = Array.from(_historyMap.values());
+      } else {
+        records = await fbService.fetchHistoryPage({ limit: 150 }).catch(() => []);
+      }
+    } else {
+      records = await fbService.fetchUserTelemetryLogs(scope, 250);
+    }
+  } catch (err) {
+    showToast(`Analytics error: ${fbService.formatFirebaseError(err)}`, 'error');
+  }
+
+  const stats = computeAnalytics(records, drumHeight);
+  const elTotal = document.getElementById('an-total');
+  const elMeth = document.getElementById('an-methane');
+  const elSlurry = document.getElementById('an-slurry');
+  const elTemp = document.getElementById('an-temp');
+
+  if (elTotal) elTotal.textContent = String(stats.total);
+  if (elMeth) elMeth.textContent = stats.total ? `${stats.avgMethane} ADC` : '—';
+  if (elSlurry) elSlurry.textContent = stats.total ? `${stats.avgSlurry}%` : '—';
+  if (elTemp) elTemp.textContent = stats.total ? `${stats.avgSlurryTemp}°C` : '—';
+
+  renderAnalyticsCharts(
+    document.getElementById('analytics-bar-chart'),
+    document.getElementById('analytics-pie-chart'),
+    stats
+  );
+
+  const tbody = document.getElementById('analytics-day-tbody');
+  if (tbody) {
+    if (stats.daySlotRows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" class="history-empty">No recorded readings yet for this selection. Connect ESP32 to start recording.</td></tr>`;
+    } else {
+      tbody.innerHTML = stats.daySlotRows.map((row) => `
+        <tr>
+          <td class="mono">${_escapeHtml(row.day)}</td>
+          <td>${_escapeHtml(row.slot)}</td>
+          <td>${row.count}</td>
+          <td>${row.avgMethane} ADC</td>
+          <td>${row.avgSlurry}%</td>
+          <td>${row.avgPressure} hPa</td>
+          <td>${row.avgTemp} °C</td>
+        </tr>
+      `).join('');
+    }
+  }
+}
+
+// ---- Admin: Requests Corner ----
+async function _loadAdminRequests() {
+  const tbody = document.getElementById('requests-tbody');
+  const badge = document.getElementById('req-badge-count');
+  if (!tbody) return;
+
+  try {
+    _cachedRequests = await auth.getPendingRequests();
+    if (badge) {
+      badge.textContent = String(_cachedRequests.length);
+      badge.classList.toggle('hidden', _cachedRequests.length === 0);
+    }
+
+    if (_cachedRequests.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="history-empty">No pending sign-up requests.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = _cachedRequests.map((r) => `
+      <tr>
+        <td>${_escapeHtml(r.name)}</td>
+        <td class="mono">${_escapeHtml(r.regNo)}</td>
+        <td class="mono">${_escapeHtml(r.username)}</td>
+        <td class="mono">${_escapeHtml(r.email)}</td>
+        <td class="mono">${formatDateTime(new Date(r.createdAt || Date.now()))}</td>
+        <td>
+          <div class="table-actions">
+            <button class="btn-history btn-approve-req" data-req-id="${_escapeHtml(r.requestId)}">Approve</button>
+            <button class="btn-history btn-history--danger btn-reject-req" data-req-id="${_escapeHtml(r.requestId)}">Decline</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+    tbody.querySelectorAll('.btn-approve-req').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const created = await auth.approveSignupRequest(btn.dataset.reqId);
+          showToast(`Approved @${created.username}!`, 'success');
+          await Promise.all([_loadAdminRequests(), _loadAdminUsers()]);
+        } catch (err) {
+          showToast(`Approve failed: ${err.message}`, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+
+    tbody.querySelectorAll('.btn-reject-req').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await auth.rejectSignupRequest(btn.dataset.reqId);
+          showToast('Request declined.', 'warning');
+          await _loadAdminRequests();
+        } catch (err) {
+          showToast(`Decline failed: ${err.message}`, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="history-empty">${_escapeHtml(fbService.formatFirebaseError(err))}</td></tr>`;
+  }
+}
+
+// ---- Admin: Users Corner ----
+async function _loadAdminUsers() {
+  const tbody = document.getElementById('users-tbody');
+  if (!tbody) return;
+
+  try {
+    _cachedUsers = await auth.getAllUsers();
+    _syncAnalyticsUserDropdown();
+
+    if (_cachedUsers.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="history-empty">No registered users yet.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = _cachedUsers.map((u) => {
+      const isPerm = u.username === 'admin' || u.permanent;
+      return `
+        <tr>
+          <td>${_escapeHtml(u.name || u.username)}</td>
+          <td class="mono">${_escapeHtml(u.regNo || '—')}</td>
+          <td class="mono">${_escapeHtml(u.username)}</td>
+          <td class="mono">${_escapeHtml(u.email)}</td>
+          <td><span class="role-pill ${isPerm ? 'admin' : 'user'}">${isPerm ? 'PERMANENT ADMIN' : 'USER'}</span></td>
+          <td>
+            <div class="table-actions">
+              <button class="btn-history btn-history--ghost btn-view-user" data-username="${_escapeHtml(u.username)}">View</button>
+              <button class="btn-history btn-reset-user" data-username="${_escapeHtml(u.username)}">Reset Pwd</button>
+              ${isPerm ? '' : `<button class="btn-history btn-history--danger btn-del-user" data-username="${_escapeHtml(u.username)}">Delete</button>`}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-view-user').forEach((btn) => {
+      btn.addEventListener('click', () => _openUserDetailModal(btn.dataset.username));
+    });
+    tbody.querySelectorAll('.btn-reset-user').forEach((btn) => {
+      btn.addEventListener('click', () => _openResetPwdModal(btn.dataset.username));
+    });
+    tbody.querySelectorAll('.btn-del-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const uname = btn.dataset.username;
+        if (!window.confirm(`Delete user "@${uname}"? This removes their login access.`)) return;
+        try {
+          await auth.deleteUser(uname);
+          showToast(`Deleted user @${uname}.`, 'warning');
+          await _loadAdminUsers();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" class="history-empty">${_escapeHtml(fbService.formatFirebaseError(err))}</td></tr>`;
+  }
+}
+
+function _syncAnalyticsUserDropdown() {
+  const select = document.getElementById('analytics-user-select');
+  if (!select || !auth.isAdmin()) return;
+  const current = select.value || '__global__';
+  const options = [`<option value="__global__">Global Device (esp32_01)</option>`];
+  for (const u of _cachedUsers) {
+    options.push(`<option value="${_escapeHtml(u.username)}">${_escapeHtml(u.name || u.username)} (@${_escapeHtml(u.username)})</option>`);
+  }
+  select.innerHTML = options.join('');
+  if ([...select.options].some((o) => o.value === current)) {
+    select.value = current;
+  }
+}
+
+function _openUserDetailModal(username) {
+  const user = _cachedUsers.find((u) => u.username === username);
+  if (!user) return;
+  _activeModalUser = user;
+
+  document.getElementById('udm-title').textContent = user.name || user.username;
+  document.getElementById('udm-subtitle').textContent = `@${user.username} • ${user.role === 'admin' ? 'Permanent Admin' : 'User'}`;
+  document.getElementById('udm-v-name').textContent = user.name || '—';
+  document.getElementById('udm-v-regno').textContent = user.regNo || '—';
+  document.getElementById('udm-v-username').textContent = user.username;
+  document.getElementById('udm-v-email').textContent = user.email;
+  document.getElementById('udm-v-role').textContent = user.role === 'admin' ? 'Permanent Admin' : 'User';
+  document.getElementById('udm-v-created').textContent = user.createdAt ? formatDateTime(new Date(user.createdAt)) : '—';
+
+  document.getElementById('udm-e-username').value = user.username;
+  document.getElementById('udm-e-email').value = user.email;
+  document.getElementById('udm-e-name').value = user.name || '';
+  document.getElementById('udm-e-regno').value = user.regNo || '';
+
+  document.getElementById('udm-view-mode')?.classList.remove('hidden');
+  document.getElementById('udm-edit-form')?.classList.add('hidden');
+  document.getElementById('user-detail-modal')?.classList.remove('hidden');
+}
+
+function _closeUserDetailModal() {
+  document.getElementById('user-detail-modal')?.classList.add('hidden');
+  _activeModalUser = null;
+}
+
+async function _saveAdminUserEdit(e) {
+  e.preventDefault();
+  if (!_activeModalUser) return;
+  const name = document.getElementById('udm-e-name')?.value;
+  const regNo = document.getElementById('udm-e-regno')?.value;
+  try {
+    const updated = await auth.updateUserDetails(_activeModalUser.username, { name, regNo });
+    showToast(`Updated details for @${updated.username}.`, 'success');
+    _closeUserDetailModal();
+    await _loadAdminUsers();
+    if (auth.getSession()?.username === updated.username) {
+      document.getElementById('sidebar-user-name').textContent = updated.name;
+      document.getElementById('prof-name').value = updated.name;
+      document.getElementById('prof-regno').value = updated.regNo;
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+let _resetTargetUsername = null;
+function _openResetPwdModal(username) {
+  _resetTargetUsername = username;
+  document.getElementById('rpm-subtitle').textContent = `Resetting password for @${username}`;
+  document.getElementById('rpm-new-pwd').value = '';
+  document.getElementById('reset-pwd-modal')?.classList.remove('hidden');
+}
+
+async function _submitAdminPasswordReset(e) {
+  e.preventDefault();
+  if (!_resetTargetUsername) return;
+  const newPwd = document.getElementById('rpm-new-pwd')?.value;
+  try {
+    await auth.resetUserPassword(_resetTargetUsername, newPwd);
+    showToast(`Password reset for @${_resetTargetUsername}.`, 'success');
+    document.getElementById('reset-pwd-modal')?.classList.add('hidden');
+    _resetTargetUsername = null;
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+// ---- Profile Actions ----
+async function _saveOwnProfile(e) {
+  e.preventDefault();
+  const session = auth.getSession();
+  if (!session) return;
+  const name = document.getElementById('prof-name')?.value;
+  const regNo = document.getElementById('prof-regno')?.value;
+  const btn = document.getElementById('btn-save-profile');
+  if (btn) btn.disabled = true;
+
+  try {
+    if (session.username === 'admin') await auth.ensureAdminSeeded();
+    const updated = await auth.updateUserDetails(session.username, { name, regNo });
+    const sideName = document.getElementById('sidebar-user-name');
+    if (sideName) sideName.textContent = updated.name;
+    showToast('Profile details updated.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function _changeOwnPassword(e) {
+  e.preventDefault();
+  const cur = document.getElementById('prof-cur-pwd')?.value;
+  const next = document.getElementById('prof-new-pwd')?.value;
+  const conf = document.getElementById('prof-conf-pwd')?.value;
+  const btn = document.getElementById('btn-change-password');
+  if (btn) btn.disabled = true;
+
+  try {
+    await auth.changeOwnPassword(cur, next, conf);
+    document.getElementById('profile-password-form')?.reset();
+    showToast('Password updated successfully.', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 // ---- History Table Rendering, Sorting, Filtering & Pagination ----
 function _renderHistoryTable() {
   const tbody = document.getElementById('history-table-body');
@@ -916,14 +1538,12 @@ function _renderHistoryTable() {
     tbody.innerHTML = `<tr><td colspan="9" class="history-empty">Loading historical readings…</td></tr>`;
     return;
   }
-
   if (_historyError && _historyMap.size === 0) {
     tbody.innerHTML = `<tr><td colspan="9" class="history-empty">${_escapeHtml(_historyError)}</td></tr>`;
     return;
   }
 
   let rows = Array.from(_historyMap.values());
-
   if (_historyDateFilter) {
     rows = rows.filter((r) => {
       const d = new Date(r.timestamp);
@@ -932,15 +1552,10 @@ function _renderHistoryTable() {
     });
   }
 
-  if (_historySort === 'oldest') {
-    rows.sort((a, b) => a.timestamp - b.timestamp);
-  } else if (_historySort === 'methane_desc') {
-    rows.sort((a, b) => b.methane - a.methane);
-  } else if (_historySort === 'slurry_desc') {
-    rows.sort((a, b) => calcFillPercent(b.distance, drumHeight) - calcFillPercent(a.distance, drumHeight));
-  } else {
-    rows.sort((a, b) => b.timestamp - a.timestamp);
-  }
+  if (_historySort === 'oldest') rows.sort((a, b) => a.timestamp - b.timestamp);
+  else if (_historySort === 'methane_desc') rows.sort((a, b) => b.methane - a.methane);
+  else if (_historySort === 'slurry_desc') rows.sort((a, b) => calcFillPercent(b.distance, drumHeight) - calcFillPercent(a.distance, drumHeight));
+  else rows.sort((a, b) => b.timestamp - a.timestamp);
 
   if (rows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="9" class="history-empty">No historical readings found. Connect ESP32 via Wi-Fi + Firebase or USB Serial.</td></tr>`;
@@ -970,10 +1585,7 @@ async function _applyHistoryDateFilter() {
   const input = document.getElementById('history-date-filter');
   const val = input?.value || '';
   _historyDateFilter = val;
-  if (!val) {
-    _renderHistoryTable();
-    return;
-  }
+  if (!val) { _renderHistoryTable(); return; }
 
   const startTs = new Date(`${val}T00:00:00`).getTime();
   const endTs = new Date(`${val}T23:59:59.999`).getTime();
@@ -1016,9 +1628,7 @@ async function _loadOlderHistory() {
       records.forEach((rec) => {
         const key = rec.recordId || String(rec.timestamp);
         if (!_historyMap.has(key)) _historyMap.set(key, rec);
-        if (_oldestLoadedTs === null || rec.timestamp < _oldestLoadedTs) {
-          _oldestLoadedTs = rec.timestamp;
-        }
+        if (_oldestLoadedTs === null || rec.timestamp < _oldestLoadedTs) _oldestLoadedTs = rec.timestamp;
       });
       _renderHistoryTable();
       showToast(`Loaded ${records.length} older record(s).`, 'success');
@@ -1031,10 +1641,11 @@ async function _loadOlderHistory() {
 }
 
 function _escapeHtml(str) {
-  return String(str)
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 // ---- Update UI with Sensor Data ----
@@ -1061,14 +1672,8 @@ function _updateUI(data, pushChart = true) {
 
   const fillBar = document.getElementById('fill-bar');
   const tankFill = document.getElementById('tank-fill');
-  if (fillBar) {
-    fillBar.style.width = `${fill}%`;
-    fillBar.className = `fill-progress__fill ${_fillClass(fill)}`;
-  }
-  if (tankFill) {
-    tankFill.style.height = `${fill}%`;
-    tankFill.className = `tank-fill ${_fillClass(fill)}`;
-  }
+  if (fillBar) { fillBar.style.width = `${fill}%`; fillBar.className = `fill-progress__fill ${_fillClass(fill)}`; }
+  if (tankFill) { tankFill.style.height = `${fill}%`; tankFill.className = `tank-fill ${_fillClass(fill)}`; }
 
   const methSt = methanStatus(data.methane);
   _setCardStatus('card-methane', methSt.cls);
@@ -1108,9 +1713,7 @@ function _updateUI(data, pushChart = true) {
 
   _updateAlerts(data, fill);
 
-  if (pushChart) {
-    pushDataPoint(data, fill);
-  }
+  if (pushChart) pushDataPoint(data, fill);
 }
 
 function _fillClass(pct) {
@@ -1122,9 +1725,7 @@ function _fillClass(pct) {
 function _setCardStatus(cardId, statusClass) {
   const card = document.getElementById(cardId);
   if (!card) return;
-  card.className = card.className
-    .replace(/status-(normal|warning|danger)/g, '')
-    .trim() + ` status-${statusClass}`;
+  card.className = card.className.replace(/status-(normal|warning|danger)/g, '').trim() + ` status-${statusClass}`;
 }
 
 function _setBadge(badgeId, label, cls) {
@@ -1184,7 +1785,7 @@ function _syncValveState(open) {
   }
 }
 
-// ---- Control Action Handlers (Only show SUCCESS after ESP32 confirms execution!) ----
+// ---- Control Action Handlers ----
 async function _handleStirrer() {
   if (!connMgr.isAnyTransportConnected()) {
     showToast('Connect Firebase Cloud or USB Serial first.', 'error');
@@ -1250,7 +1851,6 @@ function _handleOutletRequest() {
 
   _pendingValveAction = open ? 'close' : 'open';
   modal?.classList.remove('hidden');
-
   confirmBtn.onclick = _doValveAction;
 }
 

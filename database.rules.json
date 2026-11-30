@@ -152,6 +152,33 @@
             }
           }
         }
+      },
+
+      "users": {
+        ".read": "auth != null",
+        "$username": {
+          ".write": "auth != null && ($username !== 'admin' || newData.exists())",
+          ".validate": "!newData.exists() || (newData.hasChildren(['username', 'email', 'name', 'role', 'passwordHash']) && newData.child('username').val() === $username && newData.child('email').isString() && newData.child('name').isString() && (newData.child('role').val() === 'admin' || newData.child('role').val() === 'user') && (!data.exists() || (newData.child('username').val() === data.child('username').val() && newData.child('email').val() === data.child('email').val())))"
+        }
+      },
+
+      "signup_requests": {
+        ".read": "auth != null",
+        "$requestId": {
+          ".write": "auth != null",
+          ".validate": "!newData.exists() || newData.hasChildren(['requestId', 'name', 'regNo', 'username', 'email', 'passwordHash', 'status', 'createdAt'])"
+        }
+      },
+
+      "user_logs": {
+        "$username": {
+          ".read": "auth != null",
+          ".indexOn": ["timestamp"],
+          "$recordId": {
+            ".write": "auth != null",
+            ".validate": "!newData.exists() || newData.hasChildren(['timestamp', 'distance', 'methane', 'pressure', 'outsideTemp', 'humidity', 'slurryTemp'])"
+          }
+        }
       }
     }
   }

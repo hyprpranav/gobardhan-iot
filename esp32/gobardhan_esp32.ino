@@ -45,8 +45,8 @@
   #include "secrets.h"
 #else
   // Built-in configuration when secrets.h is not in the same sketch folder
-  #define WIFI_SSID                "Oppo A77s"
-  #define WIFI_PASSWORD            "9080061674"
+  #define WIFI_SSID                "Gobardhan"
+  #define WIFI_PASSWORD            "12345678"
   #define FIREBASE_API_KEY         "AIzaSyClHJ3cKGN8gbm3_kwCjDMfEQpykn9lhTE"
   #define FIREBASE_DATABASE_URL    "https://gobardhan-iot-default-rtdb.asia-southeast1.firebasedatabase.app"
   #define FIREBASE_DEVICE_EMAIL    "esp32_01@gobardhan.local"
@@ -334,6 +334,31 @@ float readUltrasonic() {
   return (float)(duration * 0.034f / 2.0f);
 }
 
+// Multi-sample trimmed average for MQ-4 on ADC1 (GPIO 34) to suppress Wi-Fi TX RF/rail spikes
+int readMethaneADC() {
+  const int NUM_SAMPLES = 16;
+  int samples[NUM_SAMPLES];
+  for (int i = 0; i < NUM_SAMPLES; i++) {
+    samples[i] = analogRead(PIN_MQ4);
+    delayMicroseconds(250);
+  }
+  // Simple insertion sort to discard 2 lowest and 2 highest outliers
+  for (int i = 1; i < NUM_SAMPLES; i++) {
+    int key = samples[i];
+    int j = i - 1;
+    while (j >= 0 && samples[j] > key) {
+      samples[j + 1] = samples[j];
+      j--;
+    }
+    samples[j + 1] = key;
+  }
+  long sum = 0;
+  for (int i = 2; i < NUM_SAMPLES - 2; i++) {
+    sum += samples[i];
+  }
+  return (int)(sum / (NUM_SAMPLES - 4));
+}
+
 void readAllSensors() {
   bool anyValid = false;
 
@@ -347,8 +372,8 @@ void readAllSensors() {
     cache.distanceValid = false;
   }
 
-  // 2. MQ-4 Methane (ADC1 GPIO 34)
-  int mq4 = analogRead(PIN_MQ4);
+  // 2. MQ-4 Methane (ADC1 GPIO 34, trimmed multi-sample)
+  int mq4 = readMethaneADC();
   if (mq4 >= 0 && mq4 <= 4095) {
     cache.methane      = mq4;
     cache.methaneValid = true;
@@ -921,6 +946,8 @@ void setup() {
   digitalWrite(PIN_STEPPER_TRIGGER_ALT, LOW);
 
   // Sensors Initialization
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_MQ4, ADC_11db);
   Wire.begin(21, 22);
   bmpInitialized = bmp.begin();
   dht.begin();

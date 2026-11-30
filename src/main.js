@@ -1,11 +1,15 @@
 /**
  * main.js — GOBARDHAN Application Entry Point
- * Manages page routing: Landing → Login → Dashboard → Logout
+ * Manages page routing: Landing → Login / Sign-Up → Dashboard → Logout
  */
 
 import './styles.css';
-import { login, logout, isAuthenticated } from './auth.js';
+import { login, logout, isAuthenticated, requestSignup } from './auth.js';
 import { renderDashboard, cleanupDashboard } from './dashboard.js';
+
+// ---- Theme Bootstrap ----
+const savedTheme = localStorage.getItem('gobardhan_theme') || 'light';
+document.documentElement.setAttribute('data-theme', savedTheme);
 
 // ---- Icons (reused in landing + login) ----
 const FLAME_ICON = `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" style="width:24px;height:24px;color:white"><path stroke-linecap="round" stroke-linejoin="round" d="M15.362 5.214A8.252 8.252 0 0 1 12 21 8.25 8.25 0 0 1 6.038 7.047 8.287 8.287 0 0 0 9 9.601a8.983 8.983 0 0 1 3.361-6.867 8.21 8.21 0 0 0 3 2.48Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M12 18a3.75 3.75 0 0 0 .495-7.468 5.99 5.99 0 0 0-1.925 3.547 5.975 5.975 0 0 1-2.133-1.001A3.75 3.75 0 0 0 12 18Z"/></svg>`;
@@ -39,7 +43,7 @@ function showLanding() {
           </div>
           <div class="nav-links">
             <a href="#features" class="nav-link">Features</a>
-            <a href="#about" class="nav-link">About</a>
+            <a href="#credits" class="nav-link">Team</a>
             <button class="btn-nav-login" id="nav-login-btn">Login</button>
           </div>
         </div>
@@ -50,7 +54,7 @@ function showLanding() {
         <div class="hero__inner">
           <div class="hero__badge">
             <span class="hero__badge-dot"></span>
-            IoT-Based Smart Monitoring System
+            Hardware Development Club · Department of ECE
           </div>
           <h1 class="hero__title">GOBARDHAN</h1>
           <p class="hero__subtitle">Smart Biogas Monitoring &amp; Slurry Management System</p>
@@ -58,10 +62,16 @@ function showLanding() {
             A smart IoT-based system for real-time monitoring of slurry level, methane concentration,
             pressure and temperature — with intelligent control of mixing and gate-valve operations.
           </p>
+          <div class="hero__guide-pill">
+            Guided by <strong>Dr. K. Sheikdavood, Asst Professor, dept of ECE</strong>
+          </div>
           <div class="hero__cta-group">
             <button class="btn-primary" id="hero-login-btn">
               ${LOCK_ICON}
               LOGIN TO DASHBOARD
+            </button>
+            <button class="btn-secondary" id="hero-signup-btn">
+              Request User Access
             </button>
             <a href="#features" class="btn-secondary">
               <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" style="width:18px;height:18px"><path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5"/></svg>
@@ -108,63 +118,86 @@ function showLanding() {
               <div class="feature-card__icon">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244"/></svg>
               </div>
-              <div class="feature-card__title">Direct USB Serial Control</div>
-              <div class="feature-card__desc">Browser communicates directly with ESP32 via Web Serial at 115200 baud — zero lag, ultra-low power consumption.</div>
+              <div class="feature-card__title">Firebase Cloud &amp; USB Serial</div>
+              <div class="feature-card__desc">Real-time Firebase Cloud telemetry and bidirectional control with USB Web Serial backup.</div>
             </div>
             <div class="feature-card">
               <div class="feature-card__icon">
                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z"/></svg>
               </div>
-              <div class="feature-card__title">Live History Charts</div>
-              <div class="feature-card__desc">Real-time trend charts with last 30 readings kept in browser memory.</div>
+              <div class="feature-card__title">Analytics &amp; Live History</div>
+              <div class="feature-card__desc">Real-time trend charts, historical logs, and day/time analytics dashboards.</div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <!-- Team & Hardware Development Club Credits -->
+      <section class="credits-section" id="credits">
+        <div class="credits-section__inner">
+          <div class="credits-badge">Proudly Designed &amp; Developed By</div>
+          <h2 class="credits-title">Hardware Development Club — Department of ECE</h2>
+          <p class="credits-guide">
+            Project Guide: <strong>Dr. K. Sheikdavood, Asst Professor, dept of ECE</strong>
+          </p>
+          <div class="credits-team-grid">
+            <div class="credits-member">Harish Pranav S</div>
+            <div class="credits-member">Dhanyasri K</div>
+            <div class="credits-member">Ravindra A</div>
+            <div class="credits-member">Kirubadharan</div>
+          </div>
+          <p class="credits-thanks">
+            With heartfelt gratitude to our <strong>Seniors</strong> and fellow club contributors for their continuous support and mentorship.
+          </p>
         </div>
       </section>
 
       <!-- Footer -->
       <footer class="landing-footer" id="about">
         <p>
-          <span>GOBARDHAN</span> — Smart IoT-Based Biogas Monitoring &amp; Slurry Management System<br/>
-          ESP32 · HC-SR04 · MQ-4 · BMP180 · DHT11 · DS18B20 · L298N Stepper Driver
+          <span>Designed and developed by Hardware Development Club, Department of ECE</span>
         </p>
       </footer>
     </div>
   `;
 
-  // Bind login triggers
-  document.getElementById('nav-login-btn')?.addEventListener('click', showLoginModal);
-  document.getElementById('hero-login-btn')?.addEventListener('click', showLoginModal);
+  document.getElementById('nav-login-btn')?.addEventListener('click', () => showLoginModal('login'));
+  document.getElementById('hero-login-btn')?.addEventListener('click', () => showLoginModal('login'));
+  document.getElementById('hero-signup-btn')?.addEventListener('click', () => showLoginModal('signup'));
 }
 
-// ---- LOGIN MODAL ----
-function showLoginModal() {
-  // Remove any existing modal
+// ---- LOGIN & SIGN-UP MODAL ----
+function showLoginModal(initialTab = 'login') {
   document.getElementById('login-modal-overlay')?.remove();
 
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.id = 'login-modal-overlay';
   overlay.innerHTML = `
-    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Login">
+    <div class="modal-card modal-card--auth" role="dialog" aria-modal="true" aria-label="Authentication">
       <div class="modal-header">
         <div class="modal-header__icon">${LOCK_ICON}</div>
         <div class="modal-header__title">GOBARDHAN</div>
-        <div class="modal-header__sub">Sign in to access the Control Center</div>
+        <div class="modal-header__sub">Sign in or request user access</div>
       </div>
       <div class="modal-body">
-        <div id="login-error" class="login-error hidden">
-          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" style="width:16px;height:16px;flex-shrink:0"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"/></svg>
-          Invalid username or password.
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab ${initialTab === 'login' ? 'active' : ''}" id="tab-login">Sign In</button>
+          <button type="button" class="auth-tab ${initialTab === 'signup' ? 'active' : ''}" id="tab-signup">Sign Up Request</button>
         </div>
-        <form id="login-form" novalidate>
+
+        <div id="login-error" class="login-error hidden"></div>
+        <div id="signup-success" class="login-success hidden"></div>
+
+        <!-- Login Form -->
+        <form id="login-form" class="${initialTab === 'login' ? '' : 'hidden'}" novalidate>
           <div class="form-group">
-            <label class="form-label" for="login-username">Username</label>
+            <label class="form-label" for="login-username">Username or Email</label>
             <input
               type="text"
               id="login-username"
               class="form-input"
-              placeholder="Enter username"
+              placeholder="Enter username or email"
               autocomplete="username"
               autocapitalize="none"
               required
@@ -185,6 +218,43 @@ function showLoginModal() {
             LOGIN TO DASHBOARD
           </button>
         </form>
+
+        <!-- Sign-Up Request Form -->
+        <form id="signup-form" class="${initialTab === 'signup' ? '' : 'hidden'}" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="su-name">Full Name</label>
+            <input type="text" id="su-name" class="form-input" placeholder="e.g. Harish Pranav S" required />
+          </div>
+          <div class="auth-form-row">
+            <div class="form-group">
+              <label class="form-label" for="su-regno">Register Number</label>
+              <input type="text" id="su-regno" class="form-input" placeholder="e.g. 927624BEC066" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="su-username">Username (Permanent)</label>
+              <input type="text" id="su-username" class="form-input" placeholder="e.g. harish_ece" autocapitalize="none" required />
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="su-email">Email ID (Permanent)</label>
+            <input type="email" id="su-email" class="form-input" placeholder="e.g. name@college.edu" autocapitalize="none" required />
+          </div>
+          <div class="auth-form-row">
+            <div class="form-group">
+              <label class="form-label" for="su-password">New Password</label>
+              <input type="password" id="su-password" class="form-input" placeholder="Min 6 chars" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="su-confirm">Confirm Password</label>
+              <input type="password" id="su-confirm" class="form-input" placeholder="Re-enter password" required />
+            </div>
+          </div>
+          <p class="auth-note">Note: Username &amp; Email ID are permanent and cannot be edited after approval.</p>
+          <button type="submit" class="btn-login" id="btn-signup-submit">
+            SUBMIT ACCESS REQUEST
+          </button>
+        </form>
+
         <button class="modal-cancel-btn" id="btn-login-cancel">Cancel</button>
       </div>
     </div>
@@ -192,22 +262,53 @@ function showLoginModal() {
 
   document.body.appendChild(overlay);
 
-  // Focus username
-  setTimeout(() => document.getElementById('login-username')?.focus(), 100);
+  const tabLogin = document.getElementById('tab-login');
+  const tabSignup = document.getElementById('tab-signup');
+  const loginForm = document.getElementById('login-form');
+  const signupForm = document.getElementById('signup-form');
+  const errBox = document.getElementById('login-error');
+  const okBox = document.getElementById('signup-success');
 
-  // Submit
-  document.getElementById('login-form')?.addEventListener('submit', (e) => {
+  const switchTab = (mode) => {
+    errBox?.classList.add('hidden');
+    okBox?.classList.add('hidden');
+    if (mode === 'login') {
+      tabLogin?.classList.add('active');
+      tabSignup?.classList.remove('active');
+      loginForm?.classList.remove('hidden');
+      signupForm?.classList.add('hidden');
+      setTimeout(() => document.getElementById('login-username')?.focus(), 50);
+    } else {
+      tabSignup?.classList.add('active');
+      tabLogin?.classList.remove('active');
+      signupForm?.classList.remove('hidden');
+      loginForm?.classList.add('hidden');
+      setTimeout(() => document.getElementById('su-name')?.focus(), 50);
+    }
+  };
+
+  tabLogin?.addEventListener('click', () => switchTab('login'));
+  tabSignup?.addEventListener('click', () => switchTab('signup'));
+
+  setTimeout(() => {
+    if (initialTab === 'signup') document.getElementById('su-name')?.focus();
+    else document.getElementById('login-username')?.focus();
+  }, 100);
+
+  loginForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const username = document.getElementById('login-username')?.value;
     const password = document.getElementById('login-password')?.value;
     _attemptLogin(username, password);
   });
 
-  // Cancel / outside click
+  signupForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    _attemptSignup();
+  });
+
   document.getElementById('btn-login-cancel')?.addEventListener('click', _closeLoginModal);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) _closeLoginModal(); });
-
-  // ESC key
   document.addEventListener('keydown', _escCloseLogin);
 }
 
@@ -220,29 +321,64 @@ function _escCloseLogin(e) {
   if (e.key === 'Escape') _closeLoginModal();
 }
 
-function _attemptLogin(username, password) {
+async function _attemptLogin(username, password) {
   const btn = document.getElementById('btn-login-submit');
   const err = document.getElementById('login-error');
+  const ok = document.getElementById('signup-success');
+  ok?.classList.add('hidden');
+  err?.classList.add('hidden');
 
-  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="loading-spinner"></span> Logging in…`; }
+  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="loading-spinner"></span> Signing in…`; }
 
-  setTimeout(() => {
-    const result = login(username, password);
-    if (result.success) {
-      _closeLoginModal();
-      showDashboard();
-    } else {
-      err?.classList.remove('hidden');
-      if (btn) { btn.disabled = false; btn.textContent = 'LOGIN TO DASHBOARD'; }
-      document.getElementById('login-password').value = '';
-      document.getElementById('login-password')?.focus();
+  const result = await login(username, password);
+  if (result.success) {
+    _closeLoginModal();
+    showDashboard();
+  } else {
+    if (err) {
+      err.textContent = result.error || 'Invalid username or password.';
+      err.classList.remove('hidden');
     }
-  }, 400); // small artificial delay feels more natural
+    if (btn) { btn.disabled = false; btn.textContent = 'LOGIN TO DASHBOARD'; }
+    const pwdEl = document.getElementById('login-password');
+    if (pwdEl) { pwdEl.value = ''; pwdEl.focus(); }
+  }
+}
+
+async function _attemptSignup() {
+  const btn = document.getElementById('btn-signup-submit');
+  const err = document.getElementById('login-error');
+  const ok = document.getElementById('signup-success');
+  err?.classList.add('hidden');
+  ok?.classList.add('hidden');
+
+  if (btn) { btn.disabled = true; btn.innerHTML = `<span class="loading-spinner"></span> Submitting…`; }
+
+  const result = await requestSignup({
+    name: document.getElementById('su-name')?.value,
+    regNo: document.getElementById('su-regno')?.value,
+    username: document.getElementById('su-username')?.value,
+    email: document.getElementById('su-email')?.value,
+    password: document.getElementById('su-password')?.value,
+    confirmPassword: document.getElementById('su-confirm')?.value,
+  });
+
+  if (btn) { btn.disabled = false; btn.textContent = 'SUBMIT ACCESS REQUEST'; }
+
+  if (result.success) {
+    document.getElementById('signup-form')?.reset();
+    if (ok) {
+      ok.textContent = 'Access request submitted! Please wait for Admin approval before signing in.';
+      ok.classList.remove('hidden');
+    }
+  } else if (err) {
+    err.textContent = result.error || 'Could not submit request.';
+    err.classList.remove('hidden');
+  }
 }
 
 // ---- DASHBOARD PAGE ----
 function showDashboard() {
-  // Load Chart.js from CDN if not already loaded
   if (!window.Chart) {
     const script = document.createElement('script');
     script.src = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js';

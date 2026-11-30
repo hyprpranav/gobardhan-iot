@@ -4,9 +4,12 @@ import {
   FIREBASE_CONFIG,
   validateFirebaseConfig,
   getDevicePaths,
+  getUserPaths,
   isPlaceholderValue,
 } from './firebaseConfig.js';
 import { normalizeTelemetryPacket, formatFirebaseError } from './firebaseService.js';
+import { computeAnalytics } from './charts.js';
+import { hashPassword } from './auth.js';
 
 test('FIREBASE_CONFIG validates cleanly and placeholder detector rejects template strings', () => {
   const res = validateFirebaseConfig(FIREBASE_CONFIG);
@@ -86,4 +89,38 @@ test('formatFirebaseError maps common auth and permission errors clearly', () =>
   assert.match(formatFirebaseError({ code: 'auth/invalid-api-key' }), /API Key/i);
   assert.match(formatFirebaseError({ code: 'auth/operation-not-allowed' }), /Anonymous Authentication/i);
   assert.match(formatFirebaseError({ message: 'PERMISSION_DENIED: Permission denied' }), /Permission Denied/i);
+});
+
+test('getUserPaths maps users, signup_requests, and user_logs cleanly', () => {
+  const paths = getUserPaths();
+  assert.equal(paths.users, 'GOBARdhan/users');
+  assert.equal(paths.user('admin'), 'GOBARdhan/users/admin');
+  assert.equal(paths.signupRequests, 'GOBARdhan/signup_requests');
+  assert.equal(paths.userLogs('harish'), 'GOBARdhan/user_logs/harish');
+});
+
+test('computeAnalytics calculates day/time averages and methane distribution', () => {
+  const morningTs = new Date(2026, 10, 30, 9, 15, 0).getTime();
+  const eveningTs = new Date(2026, 10, 30, 18, 45, 0).getTime();
+  const stats = computeAnalytics([
+    { timestamp: morningTs, distance: 40, methane: 600, pressure: 1010, slurryTemp: 30 },
+    { timestamp: eveningTs, distance: 20, methane: 1600, pressure: 1020, slurryTemp: 34 },
+  ], 80);
+
+  assert.equal(stats.total, 2);
+  assert.equal(stats.avgMethane, 1100);
+  assert.equal(stats.avgSlurry, 62.5);
+  assert.equal(stats.avgSlurryTemp, 32);
+  assert.equal(stats.distribution.LOW, 1);
+  assert.equal(stats.distribution.HIGH, 1);
+  assert.equal(stats.daySlotRows.length, 2);
+});
+
+test('hashPassword produces deterministic SHA-256 hex digest', async () => {
+  const h1 = await hashPassword('secret123');
+  const h2 = await hashPassword('secret123');
+  const h3 = await hashPassword('different');
+  assert.equal(h1.length, 64);
+  assert.equal(h1, h2);
+  assert.notEqual(h1, h3);
 });

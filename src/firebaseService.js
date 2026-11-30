@@ -21,12 +21,15 @@ import {
   endBefore,
   get,
   set,
+  update,
+  remove,
 } from 'firebase/database';
 import {
   FIREBASE_CONFIG,
   DEVICE_ID,
   validateFirebaseConfig,
   getDevicePaths,
+  getUserPaths,
 } from './firebaseConfig.js';
 
 const VALID_COMMANDS = new Set([
@@ -461,4 +464,120 @@ export async function setUploadInterval(intervalMs) {
   if (!Number.isFinite(ms)) throw new Error('Invalid upload interval');
   await set(ref(_db, getDevicePaths(DEVICE_ID).uploadInterval), ms);
   return ms;
+}
+
+/**
+ * Ensure Firebase App + Anonymous Auth are ready before user/admin RTDB calls.
+ */
+export async function ensureFirebaseReady() {
+  if (_db && _auth?.currentUser) return true;
+  const res = await initFirebase();
+  if (!res.ok) {
+    throw new Error(res.error || 'Unable to connect to Firebase.');
+  }
+  return true;
+}
+
+// ---- Users, Sign-up Requests & Per-User Logs ----
+
+export async function getUserRecord(username) {
+  await ensureFirebaseReady();
+  const snap = await get(ref(_db, getUserPaths().user(username)));
+  return snap.exists() ? snap.val() : null;
+}
+
+export async function listUsers() {
+  await ensureFirebaseReady();
+  const snap = await get(ref(_db, getUserPaths().users));
+  if (!snap.exists()) return [];
+  const list = [];
+  snap.forEach((child) => {
+    list.push(child.val());
+  });
+  return list;
+}
+
+export async function saveUserRecord(username, userData) {
+  await ensureFirebaseReady();
+  await set(ref(_db, getUserPaths().user(username)), userData);
+  return userData;
+}
+
+export async function patchUserRecord(username, partial) {
+  await ensureFirebaseReady();
+  await update(ref(_db, getUserPaths().user(username)), partial);
+}
+
+export async function removeUserRecord(username) {
+  if (username === 'admin') {
+    throw new Error('Permanent admin account cannot be deleted.');
+  }
+  await ensureFirebaseReady();
+  await remove(ref(_db, getUserPaths().user(username)));
+}
+
+export async function listSignupRequests() {
+  await ensureFirebaseReady();
+  const snap = await get(ref(_db, getUserPaths().signupRequests));
+  if (!snap.exists()) return [];
+  const list = [];
+  snap.forEach((child) => {
+    list.push(child.val());
+  });
+  list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  return list;
+}
+
+export async function saveSignupRequest(requestData) {
+  await ensureFirebaseReady();
+  await set(ref(_db, getUserPaths().signupRequest(requestData.requestId)), requestData);
+  return requestData;
+}
+
+export async function removeSignupRequest(requestId) {
+  await ensureFirebaseReady();
+  await remove(ref(_db, getUserPaths().signupRequest(requestId)));
+}
+
+/**
+ * Mirror a live telemetry packet into a specific user's personal log in Firebase RTDB
+ * so multi-user analytics and admin per-user audit work cleanly without modifying ESP32 hardware.
+ */
+export async function appendUserTelemetryLog(username, packet) {
+  if (!username || !packet) return;
+  await ensureFirebaseReady();
+  const ts = Number(packet.timestamp) || Date.now();
+  const record = {
+    timestamp: ts,
+    distance: Number(packet.distance) || 0,
+    methane: Number(packet.methane) || 0,
+    pressure: Number(packet.pressure) || 1013.25,
+    outsideTemp: Number(packet.outsideTemp) || 0,
+    humidity: Number(packet.humidity) || 0,
+    slurryTemp: Number(packet.slurryTemp) || 0,
+    stirrer: Boolean(packet.stirrer),
+    grinder: Boolean(packet.grinder),
+    outlet: Boolean(packet.outlet),
+    source: packet.source || 'firebase',
+  };
+  await set(ref(_db, getUserPaths().userLogRecord(username, String(ts))), record);
+}
+
+export async function fetchUserTelemetryLogs(username, limit = 250) {
+  if (!username) return [];
+  await ensureFirebaseReady();
+  const q = query(
+    ref(_db, getUserPaths().userLogs(username)),
+    orderByChild('timestamp'),
+    limitToLast(limit)
+  );
+  const snap = await get(q);
+  if (!snap.exists()) return [];
+  const rows = [];
+  snap.forEach((child) => {
+    const val = child.val();
+    if (val && val.timestamp) rows.push(val);
+  });
+  rows.sort((a, b) => a.timestamp - b.timestamp);
+  return rows;
 }
