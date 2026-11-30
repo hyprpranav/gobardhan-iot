@@ -1,0 +1,98 @@
+/**
+ * firebaseConfig.js — Clean Firebase Project Configuration & Validation
+ *
+ * Replace the placeholder values below with your NEW Firebase project credentials,
+ * OR define VITE_FIREBASE_* variables in a local `.env` file (recommended).
+ *
+ * NEVER commit real credentials or private service-account keys.
+ */
+
+const PLACEHOLDER_RE = /^(YOUR_|REPLACE_|<\s*YOUR)/i;
+
+function _env(key, fallback) {
+  const val = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env[key])
+    ? String(import.meta.env[key]).trim()
+    : '';
+  return val || fallback;
+}
+
+export const FIREBASE_CONFIG = {
+  apiKey: _env('VITE_FIREBASE_API_KEY', 'YOUR_FIREBASE_API_KEY'),
+  authDomain: _env('VITE_FIREBASE_AUTH_DOMAIN', 'YOUR_PROJECT_ID.firebaseapp.com'),
+  projectId: _env('VITE_FIREBASE_PROJECT_ID', 'YOUR_PROJECT_ID'),
+  databaseURL: _env('VITE_FIREBASE_DATABASE_URL', 'https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com'),
+  appId: _env('VITE_FIREBASE_APP_ID', 'YOUR_FIREBASE_APP_ID'),
+};
+
+export const DEVICE_ID = _env('VITE_GOBARDHAN_DEVICE_ID', 'esp32_01');
+export const DB_ROOT = 'GOBARdhan';
+
+/**
+ * Check whether a configuration value is missing or still a placeholder.
+ */
+export function isPlaceholderValue(value) {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  return !trimmed || PLACEHOLDER_RE.test(trimmed) || trimmed.includes('YOUR_PROJECT_ID');
+}
+
+/**
+ * Validate Firebase config before initializing SDK.
+ * @returns {{ valid: boolean, missing: string[], errors: string[] }}
+ */
+export function validateFirebaseConfig(cfg = FIREBASE_CONFIG) {
+  const required = ['apiKey', 'authDomain', 'projectId', 'databaseURL', 'appId'];
+  const missing = [];
+  const errors = [];
+
+  for (const field of required) {
+    if (isPlaceholderValue(cfg?.[field])) {
+      missing.push(field);
+    }
+  }
+
+  if (missing.length > 0) {
+    errors.push(`Missing or placeholder Firebase config fields: ${missing.join(', ')}`);
+  }
+
+  if (cfg?.databaseURL && !isPlaceholderValue(cfg.databaseURL)) {
+    try {
+      const parsed = new URL(cfg.databaseURL);
+      const validHost = parsed.hostname.endsWith('.firebaseio.com')
+        || parsed.hostname.endsWith('.firebasedatabase.app');
+      if (parsed.protocol !== 'https:' || !validHost) {
+        errors.push('databaseURL must be a valid https://*.firebaseio.com or https://*.firebasedatabase.app URL');
+      }
+    } catch {
+      errors.push('databaseURL is not a valid URL');
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    missing,
+    errors,
+  };
+}
+
+/**
+ * Canonical Firebase Realtime Database paths shared between ESP32 firmware and Website.
+ */
+export function getDevicePaths(deviceId = DEVICE_ID) {
+  const base = `${DB_ROOT}/devices/${deviceId}`;
+  return {
+    base,
+    status: `${base}/status`,
+    statusConnection: `${base}/status/connection`,
+    statusLastSeen: `${base}/status/last_seen`,
+    statusWifiRssi: `${base}/status/wifi_rssi`,
+    sensorsLatest: `${base}/sensors/latest`,
+    sensorsHistory: `${base}/sensors/history`,
+    commandsPending: `${base}/commands/pending`,
+    commandsAcknowledged: `${base}/commands/acknowledged`,
+    commandsExecuted: `${base}/commands/executed`,
+    system: `${base}/system`,
+    configuration: `${base}/configuration`,
+    uploadInterval: `${base}/configuration/upload_interval`,
+  };
+}

@@ -1,0 +1,158 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "GOBARdhan": {
+      "authorized_devices": {
+        "$deviceId": {
+          ".read": "auth != null",
+          ".write": false
+        }
+      },
+      "devices": {
+        "$deviceId": {
+          ".read": "auth != null",
+
+          "status": {
+            ".write": "auth != null && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+            ".validate": "newData.hasChildren(['connection', 'last_seen', 'wifi_rssi'])",
+            "connection": {
+              ".validate": "newData.isString() && (newData.val() === 'online' || newData.val() === 'offline')"
+            },
+            "last_seen": {
+              ".validate": "newData.isNumber() && newData.val() >= 1700000000000"
+            },
+            "wifi_rssi": {
+              ".validate": "newData.isNumber() && newData.val() >= -120 && newData.val() <= 0"
+            },
+            "wifi_connected": {
+              ".validate": "newData.isBoolean()"
+            },
+            "$other": {
+              ".validate": false
+            }
+          },
+
+          "sensors": {
+            "latest": {
+              ".write": "auth != null && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+              ".validate": "newData.hasChildren(['timestamp', 'device_id', 'readings', 'actuators']) && newData.child('device_id').val() === $deviceId && newData.child('timestamp').isNumber() && newData.child('timestamp').val() >= 1700000000000",
+              "device_id": {
+                ".validate": "newData.isString() && newData.val() === $deviceId"
+              },
+              "timestamp": {
+                ".validate": "newData.isNumber() && newData.val() >= 1700000000000"
+              },
+              "actuators": {
+                "stirrer": { ".validate": "newData.isBoolean()" },
+                "grinder": { ".validate": "newData.isBoolean()" },
+                "outlet": { ".validate": "newData.isBoolean()" },
+                "$other": { ".validate": false }
+              },
+              "readings": {
+                "distance": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 500 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                },
+                "methane": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 4095 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                },
+                "pressure": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 300 && newData.child('sensor_value').val() <= 1200 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                },
+                "outside_temp": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= -20 && newData.child('sensor_value').val() <= 80 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                },
+                "humidity": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 100 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                },
+                "slurry_temp": {
+                  ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= -40 && newData.child('sensor_value').val() <= 100 && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'valid' || newData.child('status').val() === 'invalid')"
+                }
+              }
+            },
+            "history": {
+              ".indexOn": ["timestamp"],
+              "$recordId": {
+                ".write": "auth != null && !data.exists() && newData.exists() && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+                ".validate": "newData.hasChildren(['timestamp', 'device_id', 'readings', 'actuators']) && newData.child('device_id').val() === $deviceId && newData.child('timestamp').isNumber() && newData.child('timestamp').val() >= 1700000000000",
+                "device_id": {
+                  ".validate": "newData.isString() && newData.val() === $deviceId"
+                },
+                "timestamp": {
+                  ".validate": "newData.isNumber() && newData.val() >= 1700000000000"
+                },
+                "actuators": {
+                  "stirrer": { ".validate": "newData.isBoolean()" },
+                  "grinder": { ".validate": "newData.isBoolean()" },
+                  "outlet": { ".validate": "newData.isBoolean()" }
+                },
+                "readings": {
+                  "distance": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 500"
+                  },
+                  "methane": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 4095"
+                  },
+                  "pressure": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 300 && newData.child('sensor_value').val() <= 1200"
+                  },
+                  "outside_temp": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= -20 && newData.child('sensor_value').val() <= 80"
+                  },
+                  "humidity": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= 0 && newData.child('sensor_value').val() <= 100"
+                  },
+                  "slurry_temp": {
+                    ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= -40 && newData.child('sensor_value').val() <= 100"
+                  }
+                }
+              }
+            }
+          },
+
+          "commands": {
+            "pending": {
+              ".indexOn": ["created_at"],
+              "$cmdId": {
+                ".write": "auth != null && ( (!data.exists() && newData.exists() && auth.token.email !== ($deviceId + '@gobardhan.local') && root.child('GOBARdhan/authorized_devices/' + $deviceId).val() !== auth.uid) || (data.exists() && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)) )",
+                ".validate": "newData.hasChildren(['command_id', 'device_id', 'command', 'status', 'created_at']) && newData.child('command_id').val() === $cmdId && newData.child('device_id').val() === $deviceId && newData.child('created_at').isNumber() && (newData.child('command').val() === 'stirrerOn' || newData.child('command').val() === 'stirrerOff' || newData.child('command').val() === 'grinderOn' || newData.child('command').val() === 'grinderOff' || newData.child('command').val() === 'outletOpen' || newData.child('command').val() === 'outletClose') && ((!data.exists() && newData.child('status').val() === 'pending') || (data.exists() && (newData.child('status').val() === 'received' || newData.child('status').val() === 'executing')))"
+              }
+            },
+            "acknowledged": {
+              "$cmdId": {
+                ".write": "auth != null && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+                ".validate": "newData.hasChildren(['command_id', 'device_id', 'command', 'status', 'received_at']) && newData.child('command_id').val() === $cmdId && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'received' || newData.child('status').val() === 'executing')"
+              }
+            },
+            "executed": {
+              ".indexOn": ["executed_at"],
+              "$cmdId": {
+                ".write": "auth != null && !data.exists() && newData.exists() && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+                ".validate": "newData.hasChildren(['command_id', 'device_id', 'command', 'status', 'executed_at']) && newData.child('command_id').val() === $cmdId && newData.child('device_id').val() === $deviceId && (newData.child('status').val() === 'success' || newData.child('status').val() === 'failed') && newData.child('executed_at').isNumber()"
+              }
+            }
+          },
+
+          "system": {
+            ".write": "auth != null && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+            "firmware_version": { ".validate": "newData.isString()" },
+            "uptime": { ".validate": "newData.isNumber() && newData.val() >= 0" },
+            "last_error": { ".validate": "newData.isString()" },
+            "free_heap": { ".validate": "newData.isNumber() && newData.val() >= 0" }
+          },
+
+          "configuration": {
+            "upload_interval": {
+              ".write": "auth != null",
+              ".validate": "newData.isNumber() && newData.val() >= 1500 && newData.val() <= 300000"
+            },
+            "sample_interval": {
+              ".write": "auth != null",
+              ".validate": "newData.isNumber() && newData.val() >= 1000 && newData.val() <= 60000"
+            }
+          }
+        }
+      }
+    }
+  }
+}
