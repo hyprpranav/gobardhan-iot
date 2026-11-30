@@ -144,7 +144,7 @@ function showLanding() {
             <div class="credits-member">Harish Pranav S</div>
             <div class="credits-member">Dhanyasri K</div>
             <div class="credits-member">Ravindra A</div>
-            <div class="credits-member">Kirubadharan</div>
+            <div class="credits-member">Kirubanandan P</div>
           </div>
           <p class="credits-thanks">
             With heartfelt gratitude to our <strong>Seniors</strong> and fellow club contributors for their continuous support and mentorship.
