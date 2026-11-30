@@ -509,7 +509,7 @@ export async function patchUserRecord(username, partial) {
 }
 
 export async function removeUserRecord(username) {
-  if (username === 'admin') {
+  if (username === 'sheikdavood' || username === 'admin') {
     throw new Error('Permanent admin account cannot be deleted.');
   }
   await ensureFirebaseReady();

@@ -2,14 +2,18 @@
  * auth.js — GOBARDHAN Role-Based Authentication & User Management
  *
  * Roles:
- *   - 'admin' (single permanent administrator account; cannot be deleted)
+ *   - 'admin' (single permanent administrator: Dr. K. Sheikdavood / sheikdavood; cannot be deleted)
  *   - 'user'  (approved via Admin Requests Corner; permanent username & email)
  */
 
 import * as fbService from './firebaseService.js';
 
 const AUTH_KEY = 'gobardhan_auth';
-const DEFAULT_ADMIN_PASSWORDS = ['admin123', 'admin1234'];
+export const ADMIN_USERNAME = 'sheikdavood';
+export const ADMIN_EMAIL = 'sheikdavood@gmail.com';
+export const ADMIN_NAME = 'Dr. K. Sheikdavood';
+const ADMIN_DEFAULT_PASSWORD = '927624BEC066';
+
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_RE = /^[a-z0-9_-]{3,24}$/;
 
@@ -27,17 +31,21 @@ export async function hashPassword(plain) {
 
 async function _buildDefaultAdminRecord() {
   return {
-    username: 'admin',
-    email: 'admin@gobardhan.local',
-    name: 'System Administrator',
-    regNo: 'ADMIN-001',
+    username: ADMIN_USERNAME,
+    email: ADMIN_EMAIL,
+    name: ADMIN_NAME,
+    regNo: 'GUIDE-ECE',
     role: 'admin',
     permanent: true,
     status: 'approved',
-    passwordHash: await hashPassword('admin123'),
+    passwordHash: await hashPassword(ADMIN_DEFAULT_PASSWORD),
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
+}
+
+function _isAdminIdentifier(rawId) {
+  return rawId === ADMIN_USERNAME || rawId === ADMIN_EMAIL;
 }
 
 function _saveSession(userRecord) {
@@ -59,10 +67,10 @@ function _saveSession(userRecord) {
  */
 export async function ensureAdminSeeded() {
   try {
-    const existing = await fbService.getUserRecord('admin');
+    const existing = await fbService.getUserRecord(ADMIN_USERNAME);
     if (!existing) {
       const adminRec = await _buildDefaultAdminRecord();
-      await fbService.saveUserRecord('admin', adminRec);
+      await fbService.saveUserRecord(ADMIN_USERNAME, adminRec);
       return adminRec;
     }
     return existing;
@@ -73,8 +81,8 @@ export async function ensureAdminSeeded() {
 }
 
 /**
- * Authenticate a user (by username or email) against Firebase RTDB.
- * Falls back to default permanent admin credentials if Firebase is temporarily unreachable.
+ * Authenticate a user or admin (by username OR email) against Firebase RTDB.
+ * Redirects to Admin Dashboard when role === 'admin'.
  * @returns {Promise<{ success: boolean, session?: object, error?: string }>}
  */
 export async function login(identifier, password) {
@@ -87,27 +95,26 @@ export async function login(identifier, password) {
 
   try {
     const users = await fbService.listUsers();
-    let userRecord = users.find(
+    const userRecord = users.find(
       (u) => u && (u.username?.toLowerCase() === rawId || u.email?.toLowerCase() === rawId)
     );
 
-    // Seed permanent admin if logging in as admin and DB has no admin record yet
-    if (!userRecord && (rawId === 'admin' || rawId === 'admin@gobardhan.local')) {
-      if (DEFAULT_ADMIN_PASSWORDS.includes(rawPwd)) {
+    // Seed permanent admin on first login if not yet present in Firebase
+    if (!userRecord && _isAdminIdentifier(rawId)) {
+      if (rawPwd === ADMIN_DEFAULT_PASSWORD) {
         const seeded = await _buildDefaultAdminRecord();
-        seeded.passwordHash = await hashPassword(rawPwd);
         try {
-          await fbService.saveUserRecord('admin', seeded);
+          await fbService.saveUserRecord(ADMIN_USERNAME, seeded);
         } catch (seedErr) {
           console.warn('[Auth] Admin seed warning:', seedErr?.message);
         }
         return { success: true, session: _saveSession(seeded) };
       }
-      return { success: false, error: 'Invalid admin username or password.' };
+      return { success: false, error: 'Invalid admin username/email or password.' };
     }
 
     if (!userRecord) {
-      // Check if user has a pending sign-up request
+      // Check if user has a pending/declined sign-up request
       try {
         const reqs = await fbService.listSignupRequests();
         const pending = reqs.find(
@@ -126,26 +133,14 @@ export async function login(identifier, password) {
     }
 
     const incomingHash = await hashPassword(rawPwd);
-    const isAdminFallback = userRecord.username === 'admin'
-      && userRecord.passwordHash === undefined
-      && DEFAULT_ADMIN_PASSWORDS.includes(rawPwd);
-
-    if (userRecord.passwordHash === incomingHash || isAdminFallback) {
+    if (userRecord.passwordHash === incomingHash) {
       return { success: true, session: _saveSession(userRecord) };
-    }
-
-    // Also allow secondary default admin password 'admin1234' if admin still has default hash
-    if (userRecord.username === 'admin' && rawPwd === 'admin1234') {
-      const defaultHash = await hashPassword('admin123');
-      if (userRecord.passwordHash === defaultHash) {
-        return { success: true, session: _saveSession(userRecord) };
-      }
     }
 
     return { success: false, error: 'Invalid username, email, or password.' };
   } catch (err) {
     // Offline emergency fallback for permanent admin only
-    if ((rawId === 'admin' || rawId === 'admin@gobardhan.local') && DEFAULT_ADMIN_PASSWORDS.includes(rawPwd)) {
+    if (_isAdminIdentifier(rawId) && rawPwd === ADMIN_DEFAULT_PASSWORD) {
       const offlineAdmin = await _buildDefaultAdminRecord();
       return { success: true, session: _saveSession(offlineAdmin) };
     }
@@ -170,11 +165,14 @@ export async function requestSignup({ name, regNo, email, username, password, co
   if (cleanName.length < 2) return { success: false, error: 'Full name must be at least 2 characters.' };
   if (cleanRegNo.length < 2) return { success: false, error: 'Register number is required.' };
   if (!EMAIL_RE.test(cleanEmail)) return { success: false, error: 'Please enter a valid email address.' };
-  if (!USERNAME_RE.test(cleanUsername) || cleanUsername === 'admin') {
+  if (!USERNAME_RE.test(cleanUsername) || cleanUsername === ADMIN_USERNAME || cleanUsername === 'admin') {
     return {
       success: false,
-      error: 'Username must be 3–24 lowercase characters (a-z, 0-9, _, -) and cannot be "admin".',
+      error: `Username must be 3–24 lowercase characters (a-z, 0-9, _, -) and cannot be "${ADMIN_USERNAME}" or "admin".`,
     };
+  }
+  if (cleanEmail === ADMIN_EMAIL) {
+    return { success: false, error: 'This email is reserved for the permanent Admin.' };
   }
   if (cleanPwd.length < 6) return { success: false, error: 'Password must be at least 6 characters.' };
   if (cleanPwd !== cleanConfirm) return { success: false, error: 'Passwords do not match.' };
@@ -224,8 +222,8 @@ export async function getAllUsers() {
   await ensureAdminSeeded();
   const users = await fbService.listUsers();
   return users.sort((a, b) => {
-    if (a.username === 'admin') return -1;
-    if (b.username === 'admin') return 1;
+    if (a.username === ADMIN_USERNAME || a.role === 'admin') return -1;
+    if (b.username === ADMIN_USERNAME || b.role === 'admin') return 1;
     return (a.username || '').localeCompare(b.username || '');
   });
 }
@@ -283,7 +281,6 @@ export async function updateUserDetails(username, { name, regNo }) {
   };
   await fbService.saveUserRecord(username, updated);
 
-  // Sync active session if editing self
   const cur = getSession();
   if (cur && cur.username === username) {
     _saveSession(updated);
@@ -305,7 +302,11 @@ export async function resetUserPassword(username, newPassword) {
 }
 
 export async function deleteUser(username) {
-  if (username === 'admin') {
+  if (username === ADMIN_USERNAME || username === 'admin') {
+    throw new Error('The permanent Admin account cannot be deleted.');
+  }
+  const existing = await fbService.getUserRecord(username);
+  if (existing && (existing.permanent || existing.role === 'admin')) {
     throw new Error('The permanent Admin account cannot be deleted.');
   }
   await fbService.removeUserRecord(username);
@@ -323,17 +324,13 @@ export async function changeOwnPassword(currentPassword, newPassword, confirmPas
   if (nextPwd !== confPwd) throw new Error('New passwords do not match.');
 
   let userRec = await fbService.getUserRecord(session.username);
-  if (!userRec && session.username === 'admin') {
+  if (!userRec && session.username === ADMIN_USERNAME) {
     userRec = await ensureAdminSeeded();
   }
   if (!userRec) throw new Error('User record not found in Firebase.');
 
   const curHash = await hashPassword(curPwd);
-  const validAdminFallback = session.username === 'admin'
-    && DEFAULT_ADMIN_PASSWORDS.includes(curPwd)
-    && userRec.passwordHash === await hashPassword('admin123');
-
-  if (userRec.passwordHash !== curHash && !validAdminFallback) {
+  if (userRec.passwordHash !== curHash) {
     throw new Error('Current password is incorrect.');
   }
 

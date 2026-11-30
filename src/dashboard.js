@@ -96,7 +96,14 @@ export function renderDashboard(container, onLogout) {
   _historyLoading = true;
   _lastUserLogWriteMs = 0;
 
-  const session = auth.getSession() || { username: 'admin', name: 'Administrator', email: 'admin@gobardhan.local', regNo: 'ADMIN-001', role: 'admin', permanent: true };
+  const session = auth.getSession() || {
+    username: auth.ADMIN_USERNAME,
+    name: auth.ADMIN_NAME,
+    email: auth.ADMIN_EMAIL,
+    regNo: 'GUIDE-ECE',
+    role: 'admin',
+    permanent: true,
+  };
   const adminMode = session.role === 'admin';
 
   container.innerHTML = `
@@ -1359,7 +1366,7 @@ async function _loadAdminUsers() {
     }
 
     tbody.innerHTML = _cachedUsers.map((u) => {
-      const isPerm = u.username === 'admin' || u.permanent;
+      const isPerm = u.username === auth.ADMIN_USERNAME || u.role === 'admin' || u.permanent;
       return `
         <tr>
           <td>${_escapeHtml(u.name || u.username)}</td>
@@ -1498,7 +1505,7 @@ async function _saveOwnProfile(e) {
   if (btn) btn.disabled = true;
 
   try {
-    if (session.username === 'admin') await auth.ensureAdminSeeded();
+    if (session.role === 'admin') await auth.ensureAdminSeeded();
     const updated = await auth.updateUserDetails(session.username, { name, regNo });
     const sideName = document.getElementById('sidebar-user-name');
     if (sideName) sideName.textContent = updated.name;

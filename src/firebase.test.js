@@ -9,7 +9,13 @@ import {
 } from './firebaseConfig.js';
 import { normalizeTelemetryPacket, formatFirebaseError } from './firebaseService.js';
 import { computeAnalytics } from './charts.js';
-import { hashPassword } from './auth.js';
+import {
+  hashPassword,
+  deleteUser,
+  ADMIN_USERNAME,
+  ADMIN_EMAIL,
+  ADMIN_NAME,
+} from './auth.js';
 
 test('FIREBASE_CONFIG validates cleanly and placeholder detector rejects template strings', () => {
   const res = validateFirebaseConfig(FIREBASE_CONFIG);
@@ -123,4 +129,11 @@ test('hashPassword produces deterministic SHA-256 hex digest', async () => {
   assert.equal(h1.length, 64);
   assert.equal(h1, h2);
   assert.notEqual(h1, h3);
+});
+
+test('permanent admin identity matches Dr. K. Sheikdavood and cannot be deleted', async () => {
+  assert.equal(ADMIN_USERNAME, 'sheikdavood');
+  assert.equal(ADMIN_EMAIL, 'sheikdavood@gmail.com');
+  assert.equal(ADMIN_NAME, 'Dr. K. Sheikdavood');
+  await assert.rejects(() => deleteUser('sheikdavood'), /cannot be deleted/i);
 });
