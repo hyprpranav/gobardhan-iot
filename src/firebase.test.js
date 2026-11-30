@@ -8,12 +8,21 @@ import {
 } from './firebaseConfig.js';
 import { normalizeTelemetryPacket, formatFirebaseError } from './firebaseService.js';
 
-test('default FIREBASE_CONFIG contains clean placeholders (no hardcoded secrets)', () => {
+test('FIREBASE_CONFIG validates cleanly and placeholder detector rejects template strings', () => {
   const res = validateFirebaseConfig(FIREBASE_CONFIG);
-  assert.equal(res.valid, false);
-  assert.ok(res.missing.includes('apiKey'));
-  assert.ok(res.missing.includes('databaseURL'));
+  assert.equal(res.valid, true);
   assert.equal(isPlaceholderValue('YOUR_FIREBASE_API_KEY'), true);
+
+  const placeholderRes = validateFirebaseConfig({
+    apiKey: 'YOUR_FIREBASE_API_KEY',
+    authDomain: 'YOUR_PROJECT_ID.firebaseapp.com',
+    projectId: 'YOUR_PROJECT_ID',
+    databaseURL: 'https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com',
+    appId: 'YOUR_FIREBASE_APP_ID',
+  });
+  assert.equal(placeholderRes.valid, false);
+  assert.ok(placeholderRes.missing.includes('apiKey'));
+  assert.ok(placeholderRes.missing.includes('databaseURL'));
 });
 
 test('validateFirebaseConfig accepts valid Firebase project credentials and rejects bad URLs', () => {

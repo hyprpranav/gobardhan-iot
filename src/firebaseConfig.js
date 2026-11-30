@@ -17,11 +17,11 @@ function _env(key, fallback) {
 }
 
 export const FIREBASE_CONFIG = {
-  apiKey: _env('VITE_FIREBASE_API_KEY', 'YOUR_FIREBASE_API_KEY'),
-  authDomain: _env('VITE_FIREBASE_AUTH_DOMAIN', 'YOUR_PROJECT_ID.firebaseapp.com'),
-  projectId: _env('VITE_FIREBASE_PROJECT_ID', 'YOUR_PROJECT_ID'),
-  databaseURL: _env('VITE_FIREBASE_DATABASE_URL', 'https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com'),
-  appId: _env('VITE_FIREBASE_APP_ID', 'YOUR_FIREBASE_APP_ID'),
+  apiKey: _env('VITE_FIREBASE_API_KEY', 'AIzaSyClHJ3cKGN8gbm3_kwCjDMfEQpykn9lhTE'),
+  authDomain: _env('VITE_FIREBASE_AUTH_DOMAIN', 'gobardhan-iot.firebaseapp.com'),
+  projectId: _env('VITE_FIREBASE_PROJECT_ID', 'gobardhan-iot'),
+  databaseURL: _env('VITE_FIREBASE_DATABASE_URL', 'https://gobardhan-iot-default-rtdb.asia-southeast1.firebasedatabase.app'),
+  appId: _env('VITE_FIREBASE_APP_ID', '1:427855862098:web:21dfc18b224bbfbfaf428b'),
 };
 
 export const DEVICE_ID = _env('VITE_GOBARDHAN_DEVICE_ID', 'esp32_01');
