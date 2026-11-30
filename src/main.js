@@ -63,7 +63,7 @@ function showLanding() {
             pressure and temperature — with intelligent control of mixing and gate-valve operations.
           </p>
           <div class="hero__guide-pill">
-            Guided by <strong>Dr. K. Sheikdavood, Asst Professor, dept of ECE</strong>
+            Guided by <strong>Dr. K. Sheikdavood, Assistant Professor, Department of ECE</strong>
           </div>
           <div class="hero__cta-group">
             <button class="btn-primary" id="hero-login-btn">
@@ -138,7 +138,7 @@ function showLanding() {
           <div class="credits-badge">Proudly Designed &amp; Developed By</div>
           <h2 class="credits-title">Hardware Development Club — Department of ECE</h2>
           <p class="credits-guide">
-            Project Guide: <strong>Dr. K. Sheikdavood, Asst Professor, dept of ECE</strong>
+            Project Guide: <strong>Dr. K. Sheikdavood, Assistant Professor, Department of ECE</strong>
           </p>
           <div class="credits-team-grid">
             <div class="credits-member">Harish Pranav S</div>

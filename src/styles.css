@@ -2395,8 +2395,21 @@ ol {
 }
 
 .credits-thanks {
-  font-size: 0.85rem;
-  color: var(--clr-gray-500);
+  display: inline-block;
+  margin-top: var(--space-2);
+  padding: 12px 22px;
+  background: var(--clr-primary-50);
+  border: 1.5px solid var(--clr-primary-200);
+  border-radius: var(--radius-lg);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--clr-primary-800);
+  box-shadow: var(--shadow-sm);
+}
+
+.credits-thanks strong {
+  color: var(--clr-primary-700);
+  font-weight: 800;
 }
 
 /* AUTH TABS & SIGN-UP */
