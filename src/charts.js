@@ -304,6 +304,18 @@ export function renderAnalyticsCharts(barCanvas, pieCanvas, analytics) {
 }
 
 /**
+ * Resize all active Chart.js instances (needed when switching hidden page views)
+ */
+export function resizeCharts() {
+  if (typeof requestAnimationFrame === 'undefined') return;
+  requestAnimationFrame(() => {
+    try { chart?.resize(); } catch (_) {}
+    try { analyticsBarChart?.resize(); } catch (_) {}
+    try { analyticsPieChart?.resize(); } catch (_) {}
+  });
+}
+
+/**
  * Destroy all charts (called on logout/unmount)
  */
 export function destroyChart() {

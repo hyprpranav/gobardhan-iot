@@ -16,8 +16,11 @@ import {
   pushDataPoint,
   computeAnalytics,
   renderAnalyticsCharts,
+  resizeCharts,
   destroyChart,
 } from './charts.js';
+import masterInoCode from '../esp32/gobardhan_esp32.ino?raw';
+import stepperInoCode from '../esp32/gobardhan_stepper_esp32.ino?raw';
 import {
   calcFillPercent, methanStatus, pressureStatus, slurryStatus,
   tempStatus, estimateGasProductionHours, fmt, formatTime, formatDateTime, timeSince,
@@ -67,6 +70,7 @@ const icons = {
   user: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"/></svg>`,
   palette: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.098 19.902a3.75 3.75 0 0 0 5.304 0l6.401-6.402M6.75 21A3.75 3.75 0 0 1 3 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 0 0 3.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008Z"/></svg>`,
   bar: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 14.25v2.25m3-4.5v4.5m3-6.75v6.75m3-9v9M6 20.25h12A2.25 2.25 0 0 0 20.25 18V6A2.25 2.25 0 0 0 18 3.75H6A2.25 2.25 0 0 0 3.75 6v12A2.25 2.25 0 0 0 6 20.25Z"/></svg>`,
+  code: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"/></svg>`,
 };
 
 // ---- Theme Helper ----
@@ -119,7 +123,7 @@ export function renderDashboard(container, onLogout) {
 
       <nav class="sidebar__nav">
         <div class="sidebar__section-label">Overview</div>
-        <button class="sidebar__nav-item active" data-section="connection">
+        <button class="sidebar__nav-item active" data-section="overview">
           ${icons.activity} Overview
         </button>
         <button class="sidebar__nav-item" data-section="sensors">
@@ -191,6 +195,7 @@ export function renderDashboard(container, onLogout) {
           <h1>GOBARDHAN CONTROL CENTER</h1>
           <p id="topbar-subtitle">Continuous Real-Time Biogas Monitoring (Wi-Fi + Firebase Cloud Primary)</p>
         </div>
+        <button class="btn-theme-cycle" id="btn-code-viewer" title="View ESP32 Firmware Code">${icons.code} <span>Code</span></button>
         <button class="btn-theme-cycle" id="btn-theme-cycle" title="Switch Theme">${icons.palette} <span>Light</span></button>
         <span class="topbar-time" id="topbar-clock">--:--:--</span>
       </header>
@@ -199,7 +204,7 @@ export function renderDashboard(container, onLogout) {
       <main class="dashboard-main" id="dashboard-main">
 
         <!-- ESP32 Connection Panel -->
-        <section id="section-connection">
+        <section id="section-connection" data-views="connection">
           <div class="connection-panel">
             <div class="connection-panel__header">
               <div>
@@ -258,7 +263,7 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Summary Bar -->
-        <section class="summary-bar" id="section-summary">
+        <section class="summary-bar" id="section-summary" data-views="overview">
           <div class="summary-card">
             <div class="summary-card__label">ESP32 Status</div>
             <div class="summary-card__value red" id="sum-status">OFFLINE</div>
@@ -282,15 +287,15 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Alert Section -->
-        <section class="alert-section" id="alert-section"></section>
+        <section class="alert-section" id="alert-section" data-views="overview sensors"></section>
 
         <!-- Sensor Grid -->
-        <div class="section-title">
+        <div class="section-title" data-views="overview sensors">
           ${icons.activity}
           Live Sensor Readings
           <span class="data-age" id="data-age-label" style="margin-left:auto;">Waiting for connection</span>
         </div>
-        <section class="sensor-grid" id="section-sensors">
+        <section class="sensor-grid" id="section-sensors" data-views="overview sensors">
 
           <!-- Slurry Level (wide) -->
           <div class="sensor-card sensor-card--slurry status-normal" id="card-slurry">
@@ -426,10 +431,10 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Controls (Preserved 3 Control Buttons) -->
-        <div class="section-title" style="margin-top:var(--space-2)">
+        <div class="section-title" style="margin-top:var(--space-2)" data-views="overview controls">
           ${icons.wrench} Actuator Controls
         </div>
-        <section class="controls-grid" id="section-controls">
+        <section class="controls-grid" id="section-controls" data-views="overview controls">
           <!-- Stirrer -->
           <div class="control-card">
             <div class="control-card__header">
@@ -486,10 +491,10 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Live History Chart + Historical Data Table -->
-        <div class="section-title">
+        <div class="section-title" data-views="overview history">
           ${icons.chart} Live Telemetry History
         </div>
-        <section class="charts-section" id="section-history">
+        <section class="charts-section" id="section-history" data-views="overview history">
           <div class="charts-header">
             <div>
               <div class="panel-subtitle">Sensor Trends</div>
@@ -561,10 +566,10 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Day & Time Analytics Section (Admin & Users) -->
-        <div class="section-title">
+        <div class="section-title" data-views="analytics">
           ${icons.bar} Day &amp; Time Analytics
         </div>
-        <section class="panel-card" id="section-analytics">
+        <section class="panel-card" id="section-analytics" data-views="analytics">
           <div class="panel-card__header">
             <div>
               <div class="panel-subtitle">Calculated Averages &amp; Distribution</div>
@@ -637,10 +642,10 @@ export function renderDashboard(container, onLogout) {
 
         ${adminMode ? `
         <!-- Admin: Requests Corner -->
-        <div class="section-title">
+        <div class="section-title" data-views="requests">
           ${icons.inbox} Requests Corner (Admin)
         </div>
-        <section class="panel-card" id="section-requests">
+        <section class="panel-card" id="section-requests" data-views="requests">
           <div class="panel-card__header">
             <div>
               <div class="panel-subtitle">Pending Access Requests</div>
@@ -668,10 +673,10 @@ export function renderDashboard(container, onLogout) {
         </section>
 
         <!-- Admin: Users Corner -->
-        <div class="section-title">
+        <div class="section-title" data-views="users">
           ${icons.users} Users Corner (Admin)
         </div>
-        <section class="panel-card" id="section-users">
+        <section class="panel-card" id="section-users" data-views="users">
           <div class="panel-card__header">
             <div>
               <div class="panel-subtitle">Registered Users &amp; Permanent Admin</div>
@@ -700,10 +705,10 @@ export function renderDashboard(container, onLogout) {
         ` : ''}
 
         <!-- Profile & Theme Switcher (Both Admin & Users) -->
-        <div class="section-title">
+        <div class="section-title" data-views="profile">
           ${icons.user} Profile &amp; Appearance
         </div>
-        <section class="profile-grid" id="section-profile">
+        <section class="profile-grid" id="section-profile" data-views="profile">
           <div class="panel-card">
             <div class="panel-subtitle">My Profile Details</div>
             <div class="panel-caption" style="margin-bottom:var(--space-4);">Username and Email ID are permanent and cannot be modified.</div>
@@ -855,12 +860,39 @@ export function renderDashboard(container, onLogout) {
         </div>
       </div>
     </div>
+
+    <!-- ESP32 Firmware Code Viewer Modal -->
+    <div class="modal-overlay hidden" id="code-viewer-modal">
+      <div class="modal-card modal-card--code" role="dialog" aria-modal="true" aria-label="ESP32 Firmware Code">
+        <div class="modal-header code-modal-header">
+          <div>
+            <div class="modal-header__title">ESP32 Firmware Backup</div>
+            <div class="modal-header__sub" id="cv-file-meta">esp32/gobardhan_esp32.ino</div>
+          </div>
+          <button type="button" class="code-modal-close" id="cv-close-btn" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body" style="padding:var(--space-5);">
+          <div class="code-viewer-toolbar">
+            <div class="auth-tabs code-tabs">
+              <button type="button" class="auth-tab active" id="cv-tab-master">gobardhan_esp32.ino (Master)</button>
+              <button type="button" class="auth-tab" id="cv-tab-stepper">gobardhan_stepper_esp32.ino (Stepper)</button>
+            </div>
+            <div class="code-viewer-actions">
+              <button type="button" class="btn-history" id="cv-copy-btn">Copy Code</button>
+              <button type="button" class="btn-history btn-history--ghost" id="cv-download-btn">Download .ino</button>
+            </div>
+          </div>
+          <pre class="code-viewer-pre"><code id="cv-code-content"></code></pre>
+        </div>
+      </div>
+    </div>
   `;
 
   _applyTheme(_getCurrentTheme());
   _wireEvents(onLogout);
   _startClock();
   _initChart();
+  _showPage('overview');
 
   _unsubs.push(connMgr.onStateChange(_onStateChange));
   _unsubs.push(connMgr.onTelemetry(_handleNewPacket));
@@ -917,6 +949,33 @@ function _initChart() {
   if (canvas) initChart(canvas);
 }
 
+// ---- Page / Slide Navigation ----
+function _showPage(pageName) {
+  const page = pageName || 'overview';
+
+  document.querySelectorAll('[data-section]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.section === page);
+  });
+
+  document.querySelectorAll('#dashboard-main > [data-views]').forEach((el) => {
+    const allowed = (el.dataset.views || '').split(/\s+/);
+    el.classList.toggle('page-hidden', !allowed.includes(page));
+  });
+
+  window.scrollTo({ top: 0, behavior: 'auto' });
+
+  if (page === 'overview' || page === 'history') {
+    resizeCharts();
+  } else if (page === 'analytics') {
+    _refreshAnalytics();
+    resizeCharts();
+  } else if (page === 'requests' && auth.isAdmin()) {
+    _loadAdminRequests();
+  } else if (page === 'users' && auth.isAdmin()) {
+    _loadAdminUsers();
+  }
+}
+
 // ---- Event wiring ----
 function _wireEvents(onLogout) {
   document.getElementById('topbar-hamburger')?.addEventListener('click', _toggleSidebar);
@@ -924,12 +983,72 @@ function _wireEvents(onLogout) {
 
   document.querySelectorAll('[data-section]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      document.querySelectorAll('[data-section]').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
       _closeSidebar();
-      const target = document.getElementById(`section-${btn.dataset.section}`);
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      _showPage(btn.dataset.section);
     });
+  });
+
+  // ESP32 Firmware Code Viewer
+  let _activeCodeFile = 'master';
+  const _renderCodeTab = (which) => {
+    _activeCodeFile = which;
+    const isMaster = which === 'master';
+    const content = isMaster ? masterInoCode : stepperInoCode;
+    const filePath = isMaster ? 'esp32/gobardhan_esp32.ino' : 'esp32/gobardhan_stepper_esp32.ino';
+    const lines = content.split(/\r?\n/).length;
+
+    document.getElementById('cv-tab-master')?.classList.toggle('active', isMaster);
+    document.getElementById('cv-tab-stepper')?.classList.toggle('active', !isMaster);
+    const metaEl = document.getElementById('cv-file-meta');
+    if (metaEl) metaEl.textContent = `${filePath} • ${lines} lines`;
+    const codeEl = document.getElementById('cv-code-content');
+    if (codeEl) codeEl.textContent = content;
+  };
+
+  document.getElementById('btn-code-viewer')?.addEventListener('click', () => {
+    _renderCodeTab(_activeCodeFile);
+    document.getElementById('code-viewer-modal')?.classList.remove('hidden');
+  });
+  document.getElementById('cv-tab-master')?.addEventListener('click', () => _renderCodeTab('master'));
+  document.getElementById('cv-tab-stepper')?.addEventListener('click', () => _renderCodeTab('stepper'));
+  document.getElementById('cv-close-btn')?.addEventListener('click', () => {
+    document.getElementById('code-viewer-modal')?.classList.add('hidden');
+  });
+  document.getElementById('code-viewer-modal')?.addEventListener('click', (e) => {
+    if (e.target === document.getElementById('code-viewer-modal')) {
+      document.getElementById('code-viewer-modal')?.classList.add('hidden');
+    }
+  });
+  document.getElementById('cv-copy-btn')?.addEventListener('click', async () => {
+    const isMaster = _activeCodeFile === 'master';
+    const content = isMaster ? masterInoCode : stepperInoCode;
+    const fileName = isMaster ? 'gobardhan_esp32.ino' : 'gobardhan_stepper_esp32.ino';
+    try {
+      await navigator.clipboard.writeText(content);
+      showToast(`Copied ${fileName} to clipboard!`, 'success');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = content;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast(`Copied ${fileName} to clipboard!`, 'success');
+    }
+  });
+  document.getElementById('cv-download-btn')?.addEventListener('click', () => {
+    const isMaster = _activeCodeFile === 'master';
+    const content = isMaster ? masterInoCode : stepperInoCode;
+    const fileName = isMaster ? 'gobardhan_esp32.ino' : 'gobardhan_stepper_esp32.ino';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   });
 
   // Theme switcher (topbar cycle + profile buttons)
