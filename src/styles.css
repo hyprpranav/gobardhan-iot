@@ -1994,6 +1994,7 @@ ol {
   flex-direction: column;
   gap: var(--space-3);
   z-index: 9999;
+  pointer-events: none;
 }
 
 .toast {
@@ -2009,6 +2010,8 @@ ol {
   font-weight: 500;
   min-width: 260px;
   max-width: 360px;
+  pointer-events: auto;
+  cursor: pointer;
   animation: slide-up-toast 300ms ease;
 }
 
@@ -2034,6 +2037,18 @@ ol {
   from {
     opacity: 0;
     transform: translateY(16px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-down-toast {
+  from {
+    opacity: 0;
+    transform: translateY(-16px);
   }
 
   to {
@@ -3279,15 +3294,21 @@ ol {
   }
 
   .toast-container {
+    top: var(--space-3);
+    bottom: auto;
     left: var(--space-3);
     right: var(--space-3);
-    bottom: var(--space-3);
+    gap: var(--space-2);
   }
 
   .toast {
     min-width: 0;
     max-width: none;
     width: 100%;
+    padding: 11px 14px;
+    font-size: 0.8125rem;
+    border-radius: var(--radius-md);
+    animation: slide-down-toast 260ms ease;
   }
 }
 

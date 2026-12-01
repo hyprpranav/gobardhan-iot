@@ -414,7 +414,9 @@ export function showToast(message, type = 'success', duration = 3500) {
 
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
+  toast.title = 'Tap to dismiss';
   toast.innerHTML = `${iconMap[type] || ''} <span>${message}</span>`;
+  toast.addEventListener('click', () => toast.remove());
   container.appendChild(toast);
   setTimeout(() => toast.remove(), duration);
 }
