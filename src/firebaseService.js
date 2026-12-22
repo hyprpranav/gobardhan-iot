@@ -31,6 +31,14 @@ import {
   getDevicePaths,
   getUserPaths,
 } from './firebaseConfig.js';
+import {
+  compressReadings,
+  expandArchiveRecord,
+  getDayKey,
+  getDayKeysInRange,
+  estimateJsonBytes,
+  computeStorageStats,
+} from './compressionEngine.js';
 
 const VALID_COMMANDS = new Set([
   'stirrerOn',
@@ -580,4 +588,220 @@ export async function fetchUserTelemetryLogs(username, limit = 250) {
   });
   rows.sort((a, b) => a.timestamp - b.timestamp);
   return rows;
+}
+
+// ---- Permanent Archive, Time-Range Queries & Smart Compression ----
+
+/**
+ * Fetch combined permanent history across [startTs, endTs] from BOTH
+ * `sensors/archive/<YYYY-MM-DD>` and `sensors/history`, deduplicated by timestamp.
+ */
+export async function fetchRangeHistory({ startTs, endTs, limit = 1500 } = {}) {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+  const byTs = new Map();
+
+  const safeStart = Number(startTs) || (Date.now() - 24 * 60 * 60 * 1000);
+  const safeEnd = Number(endTs) || Date.now();
+
+  // 1. Query day-partitioned compressed archive
+  const dayKeys = getDayKeysInRange(safeStart, safeEnd);
+  await Promise.all(dayKeys.map(async (dayKey) => {
+    try {
+      const dayRef = query(
+        ref(_db, `${paths.sensorsArchive}/${dayKey}`),
+        orderByChild('t'),
+        startAt(safeStart),
+        endAt(safeEnd)
+      );
+      const snap = await get(dayRef);
+      if (!snap.exists()) return;
+      snap.forEach((child) => {
+        const expanded = expandArchiveRecord(child.val(), `${dayKey}_${child.key}`);
+        if (expanded) {
+          byTs.set(expanded.timestamp, expanded);
+        }
+      });
+    } catch (err) {
+      console.debug(`[Archive] Day fetch skipped (${dayKey}):`, err?.message || err);
+    }
+  }));
+
+  // 2. Query live/raw `sensors/history` in range (overrides archive for exact same ts)
+  try {
+    const rawQ = query(
+      ref(_db, paths.sensorsHistory),
+      orderByChild('timestamp'),
+      startAt(safeStart),
+      endAt(safeEnd),
+      limitToLast(limit)
+    );
+    const rawSnap = await get(rawQ);
+    if (rawSnap.exists()) {
+      rawSnap.forEach((child) => {
+        const pkt = normalizeTelemetryPacket(child.val(), child.key);
+        if (pkt) {
+          byTs.set(pkt.timestamp, pkt);
+        }
+      });
+    }
+  } catch (err) {
+    console.debug('[Archive] Raw range fetch warning:', err?.message || err);
+  }
+
+  return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+/**
+ * Inspect Firebase RTDB raw history + archive + device nodes and calculate real byte usage.
+ */
+export async function computeLiveFirebaseStorageStats(quotaBytesOverride = null) {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+
+  const [histSnap, archSnap, statsSnap] = await Promise.all([
+    get(ref(_db, paths.sensorsHistory)).catch(() => null),
+    get(ref(_db, paths.sensorsArchive)).catch(() => null),
+    get(ref(_db, paths.storageStats)).catch(() => null),
+  ]);
+
+  let rawBytes = 0;
+  let rawCount = 0;
+  if (histSnap && histSnap.exists()) {
+    const rawVal = histSnap.val();
+    rawBytes = estimateJsonBytes(rawVal);
+    rawCount = Object.keys(rawVal || {}).length;
+  }
+
+  let archiveBytes = 0;
+  let archiveRecordCount = 0;
+  let originalReadingsInArchive = 0;
+  if (archSnap && archSnap.exists()) {
+    const archVal = archSnap.val();
+    archiveBytes = estimateJsonBytes(archVal);
+    Object.values(archVal || {}).forEach((dayObj) => {
+      if (dayObj && typeof dayObj === 'object') {
+        Object.values(dayObj).forEach((entry) => {
+          if (entry && typeof entry === 'object') {
+            archiveRecordCount += 1;
+            originalReadingsInArchive += Number(entry.n || 1);
+          }
+        });
+      }
+    });
+  }
+
+  const savedCfg = statsSnap && statsSnap.exists() ? statsSnap.val() : {};
+  const quotaBytes = Number(quotaBytesOverride)
+    || Number(savedCfg?.quotaBytes)
+    || (2 * 1024 * 1024 * 1024); // Default 2 GB dedicated project budget
+
+  return computeStorageStats({
+    rawBytes,
+    archiveBytes,
+    otherBytes: 4096, // Baseline for status/latest/system/users metadata
+    quotaBytes,
+    rawCount,
+    archiveRecordCount,
+    originalReadingsInArchive,
+  });
+}
+
+export async function saveStorageQuotaConfig(quotaBytes) {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+  const safeQuota = Math.max(10 * 1024 * 1024, Number(quotaBytes) || (2 * 1024 * 1024 * 1024));
+  await update(ref(_db, paths.storageStats), {
+    quotaBytes: safeQuota,
+    updatedAt: Date.now(),
+  });
+  return safeQuota;
+}
+
+/**
+ * Compress older raw `sensors/history` readings into `sensors/archive/<YYYY-MM-DD>/<ts>`,
+ * keeping the most recent `keepLatestCount` (30) raw readings intact for live compatibility.
+ */
+export async function compressAndArchiveRawHistory({ keepLatestCount = 30, pruneRaw = true } = {}) {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+
+  const histSnap = await get(ref(_db, paths.sensorsHistory));
+  if (!histSnap.exists()) {
+    return {
+      rawBefore: 0,
+      archivedInputCount: 0,
+      compressedOutputCount: 0,
+      prunedCount: 0,
+      rawBytesBefore: 0,
+      archiveBytesWritten: 0,
+    };
+  }
+
+  const rawEntries = [];
+  histSnap.forEach((child) => {
+    const rawObj = child.val();
+    const pkt = normalizeTelemetryPacket(rawObj, child.key);
+    if (pkt) {
+      rawEntries.push({ key: child.key, pkt, bytes: estimateJsonBytes(rawObj) });
+    }
+  });
+
+  rawEntries.sort((a, b) => a.pkt.timestamp - b.pkt.timestamp);
+  if (rawEntries.length <= keepLatestCount) {
+    return {
+      rawBefore: rawEntries.length,
+      archivedInputCount: 0,
+      compressedOutputCount: 0,
+      prunedCount: 0,
+      rawBytesBefore: rawEntries.reduce((s, e) => s + e.bytes, 0),
+      archiveBytesWritten: 0,
+    };
+  }
+
+  const toArchive = rawEntries.slice(0, rawEntries.length - keepLatestCount);
+  const compressed = compressReadings(toArchive.map((e) => e.pkt));
+
+  // Write compact entries partitioned by day key
+  const archiveUpdates = {};
+  for (const entry of compressed) {
+    const dayKey = getDayKey(entry.t);
+    archiveUpdates[`${dayKey}/${entry.t}`] = entry;
+  }
+
+  if (Object.keys(archiveUpdates).length > 0) {
+    await update(ref(_db, paths.sensorsArchive), archiveUpdates);
+  }
+
+  let prunedCount = 0;
+  if (pruneRaw && toArchive.length > 0) {
+    const deleteUpdates = {};
+    for (const item of toArchive) {
+      deleteUpdates[item.key] = null;
+    }
+    await update(ref(_db, paths.sensorsHistory), deleteUpdates);
+    prunedCount = toArchive.length;
+  }
+
+  const rawBytesBefore = toArchive.reduce((s, e) => s + e.bytes, 0);
+  const archiveBytesWritten = estimateJsonBytes(compressed);
+
+  const stats = await computeLiveFirebaseStorageStats();
+  await update(ref(_db, paths.storageStats), {
+    quotaBytes: stats.quotaBytes,
+    totalBytes: stats.totalBytes,
+    savedBytes: stats.savedBytes,
+    savingsPct: stats.savingsPct,
+    lastCompressionAt: Date.now(),
+    updatedAt: Date.now(),
+  }).catch(() => {});
+
+  return {
+    rawBefore: rawEntries.length,
+    archivedInputCount: toArchive.length,
+    compressedOutputCount: compressed.length,
+    prunedCount,
+    rawBytesBefore,
+    archiveBytesWritten,
+  };
 }

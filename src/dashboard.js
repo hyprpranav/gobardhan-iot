@@ -14,11 +14,16 @@ import * as auth from './auth.js';
 import {
   initChart,
   pushDataPoint,
+  setChartMode,
   computeAnalytics,
   renderAnalyticsCharts,
   resizeCharts,
   destroyChart,
 } from './charts.js';
+import {
+  resampleReadings,
+  formatBytes,
+} from './compressionEngine.js';
 import masterInoCode from '../esp32/gobardhan_esp32.ino?raw';
 import stepperInoCode from '../esp32/gobardhan_stepper_esp32.ino?raw';
 import {
@@ -41,6 +46,16 @@ let _historyDateFilter = '';
 let _historyLoading = false;
 let _historyError = null;
 let _oldestLoadedTs = null;
+let _historyWindow = 'live';
+let _historyResolution = 0;
+let _historyWindowRecords = [];
+let _historyHourTarget = '';
+let _storageQuotaBytes = Number(localStorage.getItem('gb_storage_quota_bytes')) || (2 * 1024 * 1024 * 1024);
+let _autoCompressEnabled = localStorage.getItem('gb_auto_compress') !== 'false';
+let _autoCompressBusy = false;
+let _lastAutoCompressMs = 0;
+let _analyticsWindow = 'all';
+let _analyticsTableMode = 'slots';
 
 // Admin & Analytics caches
 let _cachedUsers = [];
@@ -95,6 +110,9 @@ function _applyTheme(theme) {
 // ---- Build the dashboard HTML ----
 export function renderDashboard(container, onLogout) {
   _historyMap.clear();
+  _historyWindowRecords = [];
+  _historyWindow = 'live';
+  _historyResolution = 0;
   _oldestLoadedTs = null;
   _historyError = null;
   _historyLoading = true;
@@ -492,13 +510,13 @@ export function renderDashboard(container, onLogout) {
 
         <!-- Live History Chart + Historical Data Table -->
         <div class="section-title" data-views="overview history">
-          ${icons.chart} Live Telemetry History
+          ${icons.chart} Live Telemetry &amp; Permanent History
         </div>
         <section class="charts-section" id="section-history" data-views="overview history">
           <div class="charts-header">
             <div>
-              <div class="panel-subtitle">Sensor Trends</div>
-              <div class="panel-caption">Real-time continuous readings from Firebase Cloud or USB Serial</div>
+              <div class="panel-subtitle">Sensor Trends &amp; Time Explorer</div>
+              <div class="panel-caption" id="history-window-status">Live Stream (Last 30 readings) • Emergency spikes &amp; permanent archive enabled</div>
             </div>
             <div class="charts-legend">
               <div class="legend-item"><span class="legend-dot" style="background:#166534"></span>Slurry Temp</div>
@@ -508,6 +526,35 @@ export function renderDashboard(container, onLogout) {
               <div class="legend-item"><span class="legend-dot" style="background:#4ade80"></span>Level %</div>
             </div>
           </div>
+
+          <!-- Permanent Time-Window Preset Bar -->
+          <div class="window-presets-bar" id="history-window-bar">
+            <div class="window-presets-group" role="group" aria-label="History Time Window">
+              <button class="btn-window active" data-window="live">Live (Last 30)</button>
+              <button class="btn-window" data-window="20m">20 Min</button>
+              <button class="btn-window" data-window="40m">40 Min</button>
+              <button class="btn-window" data-window="hour">Hour-Wise</button>
+              <button class="btn-window" data-window="day">Day-Wise</button>
+              <button class="btn-window" data-window="week">Week-Wise</button>
+              <button class="btn-window" data-window="month">Month-Wise</button>
+            </div>
+            <div class="window-presets-tools">
+              <input type="datetime-local" id="history-hour-picker" class="history-input hidden" aria-label="Select Hour Window" />
+              <label class="history-control-label">
+                Step:
+                <select id="history-res-select" class="history-select">
+                  <option value="0" selected>Auto / All (2s–5s)</option>
+                  <option value="5000">5s Avg</option>
+                  <option value="10000">10s Avg</option>
+                  <option value="60000">1 Min Avg</option>
+                  <option value="3600000">Hourly Avg</option>
+                  <option value="86400000">Daily Avg</option>
+                </select>
+              </label>
+              <button class="btn-history btn-history--ghost" id="btn-export-csv">Export CSV</button>
+            </div>
+          </div>
+
           <div class="chart-wrapper">
             <canvas id="live-chart"></canvas>
           </div>
@@ -515,7 +562,7 @@ export function renderDashboard(container, onLogout) {
           <!-- Historical Readings Table -->
           <div class="history-table-section">
             <div class="history-toolbar">
-              <div class="history-toolbar__title">Historical Readings Log</div>
+              <div class="history-toolbar__title">Historical Readings Log <span class="history-count-pill" id="history-count-pill">0 rows</span></div>
               <div class="history-toolbar__controls">
                 <label class="history-control-label">
                   Upload Interval:
@@ -563,6 +610,58 @@ export function renderDashboard(container, onLogout) {
               </table>
             </div>
           </div>
+
+          <!-- Firebase Storage Quota & Smart Compression Panel -->
+          <div class="storage-card" id="storage-quota-card">
+            <div class="storage-card__header">
+              <div>
+                <div class="panel-subtitle">Firebase Storage Quota &amp; Smart Compression</div>
+                <div class="panel-caption">Steady-state readings are merged 5→1 automatically while Emergency methane/pressure spikes stay at full 2s resolution.</div>
+              </div>
+              <div class="storage-card__actions">
+                <label class="history-control-label">
+                  Space Limit:
+                  <select id="storage-quota-select" class="history-select">
+                    <option value="104857600">100 MB (Mini)</option>
+                    <option value="524288000">500 MB</option>
+                    <option value="1073741824">1 GB</option>
+                    <option value="2147483648" selected>2 GB (Project Limit)</option>
+                    <option value="5368709120">5 GB (Spark Max)</option>
+                  </select>
+                </label>
+                <label class="storage-autocompress-label">
+                  <input type="checkbox" id="toggle-auto-compress" ${_autoCompressEnabled ? 'checked' : ''} />
+                  Auto-Compress
+                </label>
+                <button class="btn-history" id="btn-compress-now">Compress &amp; Archive</button>
+                <button class="btn-history btn-history--ghost" id="btn-refresh-storage">${icons.refresh} Check</button>
+              </div>
+            </div>
+            <div class="storage-progress-row">
+              <div class="storage-bar">
+                <div class="storage-bar__fill" id="storage-bar-fill" style="width: 0%;"></div>
+              </div>
+              <div class="storage-pct-label mono" id="storage-pct-label">0.00% used</div>
+            </div>
+            <div class="storage-metrics-grid">
+              <div class="storage-metric">
+                <span>Total RTDB Used</span>
+                <strong id="st-total-used">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>Live Raw Buffer</span>
+                <strong id="st-raw-info">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>Permanent Archive</span>
+                <strong id="st-archive-info">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>Compression Savings</span>
+                <strong id="st-savings-info">—</strong>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- Day & Time Analytics Section (Admin & Users) -->
@@ -578,6 +677,17 @@ export function renderDashboard(container, onLogout) {
               </div>
             </div>
             <div class="analytics-controls">
+              <label class="history-control-label">
+                Time Window:
+                <select id="analytics-window-select" class="history-select">
+                  <option value="all">Cached / Recent</option>
+                  <option value="20m">Last 20 Min</option>
+                  <option value="40m">Last 40 Min</option>
+                  <option value="day" selected>Past 24 Hours (Day)</option>
+                  <option value="week">Past 7 Days (Week)</option>
+                  <option value="month">Past 30 Days (Month)</option>
+                </select>
+              </label>
               <label class="history-control-label">
                 Data Scope:
                 <select id="analytics-user-select" class="history-select">
@@ -620,10 +730,18 @@ export function renderDashboard(container, onLogout) {
             </div>
           </div>
 
-          <div class="history-table-wrap" style="margin-top:var(--space-4);">
+          <div class="analytics-table-header">
+            <div class="analytics-chart-title">Aggregated Breakdown</div>
+            <div class="analytics-table-tabs">
+              <button class="btn-window active" id="btn-an-tab-slots">Day &amp; Time Slots</button>
+              <button class="btn-window" id="btn-an-tab-hourly">Hour-by-Hour Averages</button>
+            </div>
+          </div>
+
+          <div class="history-table-wrap" style="margin-top:var(--space-2);">
             <table class="history-table">
               <thead>
-                <tr>
+                <tr id="analytics-table-head-row">
                   <th>Date</th>
                   <th>Time Slot</th>
                   <th>Samples</th>
@@ -902,11 +1020,15 @@ export function renderDashboard(container, onLogout) {
   connMgr.start().then(async () => {
     _historyLoading = false;
     _renderHistoryTable();
+    const qSel = document.getElementById('storage-quota-select');
+    if (qSel && [...qSel.options].some((o) => Number(o.value) === _storageQuotaBytes)) {
+      qSel.value = String(_storageQuotaBytes);
+    }
     if (adminMode) {
       await auth.ensureAdminSeeded();
       await Promise.all([_loadAdminRequests(), _loadAdminUsers()]);
     }
-    await _refreshAnalytics();
+    await Promise.all([_refreshAnalytics(), _refreshStorageCard()]);
   }).catch((err) => {
     _historyLoading = false;
     _historyError = err?.message || 'Unable to start connection manager';
@@ -966,6 +1088,7 @@ function _showPage(pageName) {
 
   if (page === 'overview' || page === 'history') {
     resizeCharts();
+    if (page === 'history') _refreshStorageCard();
   } else if (page === 'analytics') {
     _refreshAnalytics();
     resizeCharts();
@@ -1100,7 +1223,57 @@ function _wireEvents(onLogout) {
   document.getElementById('btn-history-reset')?.addEventListener('click', _resetHistoryFilter);
   document.getElementById('btn-load-older')?.addEventListener('click', _loadOlderHistory);
 
+  // Permanent History Time-Window, Resolution, Export & Storage Quota controls
+  document.querySelectorAll('#history-window-bar .btn-window[data-window]').forEach((btn) => {
+    btn.addEventListener('click', () => _loadHistoryWindow(btn.dataset.window));
+  });
+  document.getElementById('history-hour-picker')?.addEventListener('change', (e) => {
+    _historyHourTarget = e.target.value;
+    if (_historyWindow === 'hour') _loadHistoryWindow('hour');
+  });
+  document.getElementById('history-res-select')?.addEventListener('change', (e) => {
+    _historyResolution = Number(e.target.value) || 0;
+    _applyHistoryResolutionAndRender();
+  });
+  document.getElementById('btn-export-csv')?.addEventListener('click', _exportHistoryCsv);
+  document.getElementById('storage-quota-select')?.addEventListener('change', async (e) => {
+    const bytes = Number(e.target.value);
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+    _storageQuotaBytes = bytes;
+    localStorage.setItem('gb_storage_quota_bytes', String(bytes));
+    try {
+      await fbService.saveStorageQuotaConfig(bytes);
+      showToast(`Storage quota limit set to ${formatBytes(bytes)}.`, 'success');
+    } catch (_) {
+      showToast(`Local quota limit set to ${formatBytes(bytes)}.`, 'warning');
+    }
+    _refreshStorageCard();
+  });
+  document.getElementById('toggle-auto-compress')?.addEventListener('change', (e) => {
+    _autoCompressEnabled = Boolean(e.target.checked);
+    localStorage.setItem('gb_auto_compress', _autoCompressEnabled ? 'true' : 'false');
+    showToast(_autoCompressEnabled ? 'Auto-compression enabled (>60 raw records).' : 'Auto-compression paused.', 'success');
+  });
+  document.getElementById('btn-compress-now')?.addEventListener('click', _runManualCompression);
+  document.getElementById('btn-refresh-storage')?.addEventListener('click', _refreshStorageCard);
+
   // Analytics controls
+  document.getElementById('analytics-window-select')?.addEventListener('change', (e) => {
+    _analyticsWindow = e.target.value;
+    _refreshAnalytics();
+  });
+  document.getElementById('btn-an-tab-slots')?.addEventListener('click', () => {
+    _analyticsTableMode = 'slots';
+    document.getElementById('btn-an-tab-slots')?.classList.add('active');
+    document.getElementById('btn-an-tab-hourly')?.classList.remove('active');
+    _refreshAnalytics();
+  });
+  document.getElementById('btn-an-tab-hourly')?.addEventListener('click', () => {
+    _analyticsTableMode = 'hourly';
+    document.getElementById('btn-an-tab-hourly')?.classList.add('active');
+    document.getElementById('btn-an-tab-slots')?.classList.remove('active');
+    _refreshAnalytics();
+  });
   document.getElementById('analytics-user-select')?.addEventListener('change', _refreshAnalytics);
   document.getElementById('btn-refresh-analytics')?.addEventListener('click', _refreshAnalytics);
 
@@ -1333,10 +1506,43 @@ function _handleHistoryRecord(packet) {
     _oldestLoadedTs = packet.timestamp;
   }
 
-  const fill = calcFillPercent(packet.distance, drumHeight);
-  pushDataPoint(packet, fill);
-  _historyLoading = false;
-  _renderHistoryTable();
+  if (_historyWindow === 'live') {
+    const fill = calcFillPercent(packet.distance, drumHeight);
+    pushDataPoint(packet, fill);
+    _historyLoading = false;
+    _renderHistoryTable();
+  }
+
+  // Automatic background archival when raw buffer grows beyond 60 readings
+  if (
+    _autoCompressEnabled &&
+    !_autoCompressBusy &&
+    _historyMap.size >= 60 &&
+    Date.now() - _lastAutoCompressMs > 60000 &&
+    connMgr.getState().firebaseConnected
+  ) {
+    _autoCompressBusy = true;
+    _lastAutoCompressMs = Date.now();
+    fbService.compressAndArchiveRawHistory({ keepLatestCount: 30, pruneRaw: true })
+      .then((res) => {
+        if (res.prunedCount > 0) {
+          _trimLocalHistoryMap(30);
+          _refreshStorageCard();
+        }
+      })
+      .catch(() => {})
+      .finally(() => { _autoCompressBusy = false; });
+  }
+}
+
+function _trimLocalHistoryMap(keepLatestCount = 30) {
+  if (_historyMap.size <= keepLatestCount) return;
+  const sorted = Array.from(_historyMap.values()).sort((a, b) => b.timestamp - a.timestamp);
+  const keep = sorted.slice(0, keepLatestCount);
+  _historyMap.clear();
+  for (const r of keep) {
+    _historyMap.set(r.recordId || String(r.timestamp), r);
+  }
 }
 
 function _handleCommandProgress(info) {
@@ -1347,21 +1553,51 @@ function _handleCommandProgress(info) {
   }
 }
 
+function _resolveWindowBounds(winName, hourInputVal = '') {
+  const now = Date.now();
+  switch (winName) {
+    case '20m': return { startTs: now - 20 * 60 * 1000, endTs: now, label: 'Last 20 Minutes' };
+    case '40m': return { startTs: now - 40 * 60 * 1000, endTs: now, label: 'Last 40 Minutes' };
+    case 'hour': {
+      if (hourInputVal) {
+        const s = new Date(hourInputVal).getTime();
+        if (Number.isFinite(s)) return { startTs: s, endTs: s + 3600 * 1000, label: `Hour of ${hourInputVal.replace('T', ' ')}` };
+      }
+      return { startTs: now - 3600 * 1000, endTs: now, label: 'Last 1 Hour (Hour-Wise)' };
+    }
+    case 'day': return { startTs: now - 24 * 3600 * 1000, endTs: now, label: 'Past 24 Hours (Day-Wise)' };
+    case 'week': return { startTs: now - 7 * 24 * 3600 * 1000, endTs: now, label: 'Past 7 Days (Week-Wise)' };
+    case 'month': return { startTs: now - 30 * 24 * 3600 * 1000, endTs: now, label: 'Past 30 Days (Month-Wise)' };
+    default: return { startTs: 0, endTs: now, label: 'All Cached Readings' };
+  }
+}
+
 // ---- Analytics Logic ----
 async function _refreshAnalytics() {
   const select = document.getElementById('analytics-user-select');
   const scope = select?.value || '__global__';
+  const winSel = document.getElementById('analytics-window-select')?.value || _analyticsWindow || 'all';
+  _analyticsWindow = winSel;
   let records = [];
 
   try {
+    const bounds = _resolveWindowBounds(winSel);
     if (scope === '__global__') {
-      if (_historyMap.size > 0) {
+      if (winSel !== 'all' && fbService.isFirebaseReady()) {
+        records = await fbService.fetchRangeHistory({ startTs: bounds.startTs, endTs: bounds.endTs, limit: 5000 });
+        if (records.length === 0 && _historyMap.size > 0) {
+          records = Array.from(_historyMap.values()).filter((r) => r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs);
+        }
+      } else if (_historyMap.size > 0) {
         records = Array.from(_historyMap.values());
       } else {
         records = await fbService.fetchHistoryPage({ limit: 150 }).catch(() => []);
       }
     } else {
-      records = await fbService.fetchUserTelemetryLogs(scope, 250);
+      records = await fbService.fetchUserTelemetryLogs(scope, 1000);
+      if (winSel !== 'all') {
+        records = records.filter((r) => r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs);
+      }
     }
   } catch (err) {
     showToast(`Analytics error: ${fbService.formatFirebaseError(err)}`, 'error');
@@ -1384,9 +1620,32 @@ async function _refreshAnalytics() {
     stats
   );
 
+  const headRow = document.getElementById('analytics-table-head-row');
   const tbody = document.getElementById('analytics-day-tbody');
+  if (headRow) {
+    headRow.innerHTML = _analyticsTableMode === 'hourly'
+      ? `<th>Hour Window</th><th>Samples</th><th>Avg Methane</th><th>Avg Slurry %</th><th>Avg Pressure</th><th>Avg Slurry Temp</th><th>Peak Methane</th>`
+      : `<th>Date</th><th>Time Slot</th><th>Samples</th><th>Avg Methane</th><th>Avg Slurry %</th><th>Avg Pressure</th><th>Avg Slurry Temp</th>`;
+  }
   if (tbody) {
-    if (stats.daySlotRows.length === 0) {
+    if (_analyticsTableMode === 'hourly') {
+      const hRows = stats.hourlyRows || [];
+      if (hRows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="history-empty">No hourly readings found in this time window.</td></tr>`;
+      } else {
+        tbody.innerHTML = hRows.map((row) => `
+          <tr>
+            <td class="mono">${_escapeHtml(row.hour)}</td>
+            <td>${row.count}</td>
+            <td>${row.avgMethane} ADC</td>
+            <td>${row.avgSlurry}%</td>
+            <td>${row.avgPressure} hPa</td>
+            <td>${row.avgTemp} °C</td>
+            <td>${row.peakMethane} ADC</td>
+          </tr>
+        `).join('');
+      }
+    } else if (stats.daySlotRows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="7" class="history-empty">No recorded readings yet for this selection. Connect ESP32 to start recording.</td></tr>`;
     } else {
       tbody.innerHTML = stats.daySlotRows.map((row) => `
@@ -1655,22 +1914,189 @@ async function _changeOwnPassword(e) {
   }
 }
 
-// ---- History Table Rendering, Sorting, Filtering & Pagination ----
+// ---- History Table Rendering, Time-Window Explorer, Compression & Storage Meter ----
+function _getActiveHistoryRecords() {
+  const base = _historyWindow === 'live'
+    ? Array.from(_historyMap.values())
+    : _historyWindowRecords;
+  return _historyResolution > 0 ? resampleReadings(base, _historyResolution) : base;
+}
+
+function _applyHistoryResolutionAndRender() {
+  const rows = _getActiveHistoryRecords();
+  const isLive = _historyWindow === 'live' && _historyResolution === 0;
+  const includeDate = _historyWindow === 'week' || _historyWindow === 'month' || _historyWindow === 'custom';
+  setChartMode(isLive, isLive ? Array.from(_historyMap.values()).slice(-30) : rows, drumHeight, includeDate);
+  _renderHistoryTable();
+}
+
+async function _loadHistoryWindow(winName) {
+  _historyWindow = winName || 'live';
+  document.querySelectorAll('#history-window-bar .btn-window[data-window]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.window === _historyWindow);
+  });
+
+  const hourPicker = document.getElementById('history-hour-picker');
+  if (hourPicker) {
+    hourPicker.classList.toggle('hidden', _historyWindow !== 'hour');
+    if (_historyWindow === 'hour' && !hourPicker.value) {
+      const now = new Date();
+      now.setMinutes(0, 0, 0);
+      const localIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(now.getHours()).padStart(2, '0')}:00`;
+      hourPicker.value = localIso;
+      _historyHourTarget = localIso;
+    }
+  }
+
+  const statusEl = document.getElementById('history-window-status');
+  if (_historyWindow === 'live') {
+    _historyWindowRecords = [];
+    if (statusEl) statusEl.textContent = 'Live Stream (Last 30 readings) • Auto-archived permanently to Firebase';
+    _applyHistoryResolutionAndRender();
+    return;
+  }
+
+  if (!fbService.isFirebaseReady()) {
+    showToast('Connect Firebase Cloud to query permanent historical archives.', 'warning');
+    return;
+  }
+
+  const bounds = _resolveWindowBounds(_historyWindow, _historyHourTarget);
+  _historyLoading = true;
+  if (statusEl) statusEl.textContent = `Loading ${bounds.label} from permanent archive…`;
+  _renderHistoryTable();
+
+  try {
+    const fetched = await fbService.fetchRangeHistory({
+      startTs: bounds.startTs,
+      endTs: bounds.endTs,
+      limit: _historyWindow === 'month' ? 6000 : 4000,
+    });
+    _historyWindowRecords = fetched;
+    if (statusEl) {
+      statusEl.textContent = `${bounds.label} • ${fetched.length} reading(s) loaded (${_historyResolution > 0 ? `Resampled ${_historyResolution / 1000}s` : 'Full Resolution + Emergency spikes'})`;
+    }
+  } catch (err) {
+    _historyWindowRecords = [];
+    if (statusEl) statusEl.textContent = `Error loading ${bounds.label}`;
+    showToast(`Archive query failed: ${fbService.formatFirebaseError(err)}`, 'error');
+  } finally {
+    _historyLoading = false;
+    _applyHistoryResolutionAndRender();
+  }
+}
+
+async function _refreshStorageCard() {
+  if (!fbService.isFirebaseReady()) return;
+  try {
+    const st = await fbService.computeLiveFirebaseStorageStats(_storageQuotaBytes);
+    const fillEl = document.getElementById('storage-bar-fill');
+    const pctEl = document.getElementById('storage-pct-label');
+    const usedEl = document.getElementById('st-total-used');
+    const rawEl = document.getElementById('st-raw-info');
+    const archEl = document.getElementById('st-archive-info');
+    const savEl = document.getElementById('st-savings-info');
+
+    const pct = Math.min(100, Math.max(0, st.percentUsed || 0));
+    if (fillEl) {
+      fillEl.style.width = `${Math.max(pct, st.totalBytes > 0 ? 1.5 : 0)}%`;
+      fillEl.className = `storage-bar__fill ${(st.status === 'danger' || st.status === 'critical') ? 'danger' : (st.status === 'warning' ? 'warning' : '')}`;
+    }
+    if (pctEl) pctEl.textContent = `${pct.toFixed(4)}% of ${formatBytes(st.quotaBytes)} filled`;
+    if (usedEl) usedEl.textContent = `${formatBytes(st.totalBytes)} / ${formatBytes(st.quotaBytes)}`;
+    if (rawEl) rawEl.textContent = `${st.rawCount} recs (${formatBytes(st.rawBytes)})`;
+    if (archEl) archEl.textContent = `${st.archiveRecordCount} chunks → ${st.originalReadingsInArchive} readings (${formatBytes(st.archiveBytes)})`;
+    if (savEl) savEl.textContent = `${st.savingsPct}% saved (${formatBytes(st.savedBytes)})`;
+  } catch (err) {
+    console.debug('[Storage] Refresh skipped:', err?.message || err);
+  }
+}
+
+async function _runManualCompression() {
+  if (!fbService.isFirebaseReady()) {
+    showToast('Connect Firebase Cloud first to compress & archive telemetry.', 'error');
+    return;
+  }
+  const btn = document.getElementById('btn-compress-now');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fbService.compressAndArchiveRawHistory({ keepLatestCount: 30, pruneRaw: true });
+    if (res.archivedInputCount === 0) {
+      showToast(`Nothing older than the latest 30 live readings to archive (${res.rawBefore} raw).`, 'success');
+    } else {
+      _trimLocalHistoryMap(30);
+      _renderHistoryTable();
+      showToast(
+        `Archived ${res.archivedInputCount} readings into ${res.compressedOutputCount} compressed record(s)!`,
+        'success',
+        4500
+      );
+    }
+    await _refreshStorageCard();
+  } catch (err) {
+    showToast(`Compression failed: ${fbService.formatFirebaseError(err)}`, 'error', 5000);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function _exportHistoryCsv() {
+  const rows = _getActiveHistoryRecords();
+  if (!rows.length) {
+    showToast('No records available to export in the selected window.', 'warning');
+    return;
+  }
+  const header = ['Timestamp', 'EpochMs', 'SlurryPct', 'DistanceCm', 'MethaneADC', 'PressureHPa', 'SlurryTempC', 'OutsideTempC', 'HumidityPct', 'MergedCount', 'Emergency', 'Source'];
+  const lines = [header.join(',')];
+  for (const r of rows) {
+    const fill = calcFillPercent(r.distance, drumHeight).toFixed(1);
+    lines.push([
+      `"${formatDateTime(new Date(r.timestamp))}"`,
+      r.timestamp,
+      fill,
+      Number(r.distance ?? 0).toFixed(1),
+      Math.round(r.methane ?? 0),
+      Number(r.pressure ?? 0).toFixed(1),
+      Number(r.slurryTemp ?? 0).toFixed(1),
+      Number(r.outsideTemp ?? 0).toFixed(1),
+      Math.round(r.humidity ?? 0),
+      r.mergedCount || 1,
+      r.emergency ? 'YES' : 'NO',
+      r.source || 'firebase',
+    ].join(','));
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `gobardhan_history_${_historyWindow}_${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Exported ${rows.length} rows to CSV.`, 'success');
+}
+
 function _renderHistoryTable() {
   const tbody = document.getElementById('history-table-body');
+  const countPill = document.getElementById('history-count-pill');
   if (!tbody) return;
 
-  if (_historyLoading && _historyMap.size === 0) {
+  const activeRows = _getActiveHistoryRecords();
+
+  if (_historyLoading && activeRows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="9" class="history-empty">Loading historical readings…</td></tr>`;
+    if (countPill) countPill.textContent = '0 rows';
     return;
   }
-  if (_historyError && _historyMap.size === 0) {
+  if (_historyError && activeRows.length === 0) {
     tbody.innerHTML = `<tr><td colspan="9" class="history-empty">${_escapeHtml(_historyError)}</td></tr>`;
+    if (countPill) countPill.textContent = '0 rows';
     return;
   }
 
-  let rows = Array.from(_historyMap.values());
-  if (_historyDateFilter) {
+  let rows = [...activeRows];
+  if (_historyDateFilter && _historyWindow === 'live') {
     rows = rows.filter((r) => {
       const d = new Date(r.timestamp);
       const localYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1683,25 +2109,29 @@ function _renderHistoryTable() {
   else if (_historySort === 'slurry_desc') rows.sort((a, b) => calcFillPercent(b.distance, drumHeight) - calcFillPercent(a.distance, drumHeight));
   else rows.sort((a, b) => b.timestamp - a.timestamp);
 
+  if (countPill) countPill.textContent = `${rows.length} row${rows.length === 1 ? '' : 's'}`;
+
   if (rows.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="9" class="history-empty">No historical readings found. Connect ESP32 via Wi-Fi + Firebase or USB Serial.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="history-empty">No historical readings found for this window.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = rows.slice(0, 100).map((r) => {
+  tbody.innerHTML = rows.slice(0, 200).map((r) => {
     const fill = calcFillPercent(r.distance, drumHeight);
-    const srcLabel = r.source === 'serial' ? 'USB' : 'Firebase';
+    const srcLabel = r.source === 'serial' ? 'USB' : (r.archived ? 'Archive' : 'Firebase');
+    const mergedBadge = r.mergedCount > 1 ? ` <span class="badge-merged" title="Compressed ${r.mergedCount} steady readings">×${r.mergedCount}</span>` : '';
+    const emBadge = r.emergency ? ` <span class="badge-emergency" title="High-resolution emergency spike preserved">HIGH RES</span>` : '';
     return `
       <tr>
         <td class="mono">${formatDateTime(new Date(r.timestamp))}</td>
         <td>${fmt(fill)}%</td>
         <td>${fmt(r.distance)} cm</td>
-        <td>${fmt(r.methane, 0)} ADC</td>
+        <td>${fmt(r.methane, 0)} ADC${emBadge}</td>
         <td>${fmt(r.pressure)} hPa</td>
         <td>${fmt(r.slurryTemp)} °C</td>
         <td>${fmt(r.outsideTemp)} °C</td>
         <td>${fmt(r.humidity, 0)}%</td>
-        <td><span class="source-pill ${r.source === 'serial' ? 'usb' : 'cloud'}">${srcLabel}</span></td>
+        <td><span class="source-pill ${r.source === 'serial' ? 'usb' : 'cloud'}">${srcLabel}</span>${mergedBadge}</td>
       </tr>
     `;
   }).join('');
@@ -1711,29 +2141,40 @@ async function _applyHistoryDateFilter() {
   const input = document.getElementById('history-date-filter');
   const val = input?.value || '';
   _historyDateFilter = val;
-  if (!val) { _renderHistoryTable(); return; }
+  if (!val) { _loadHistoryWindow('live'); return; }
 
   const startTs = new Date(`${val}T00:00:00`).getTime();
   const endTs = new Date(`${val}T23:59:59.999`).getTime();
-  if (connMgr.getState().activeMode === 'firebase') {
+  if (fbService.isFirebaseReady()) {
+    _historyWindow = 'custom';
+    document.querySelectorAll('#history-window-bar .btn-window[data-window]').forEach((b) => b.classList.remove('active'));
+    const statusEl = document.getElementById('history-window-status');
+    if (statusEl) statusEl.textContent = `Custom Date (${val}) • Querying permanent archive…`;
+    _historyLoading = true;
+    _renderHistoryTable();
     try {
-      const records = await connMgr.loadHistoryPage({ startTs, endTs, limit: 100 });
-      records.forEach((rec) => {
-        const key = rec.recordId || String(rec.timestamp);
-        if (!_historyMap.has(key)) _historyMap.set(key, rec);
-      });
+      const records = await fbService.fetchRangeHistory({ startTs, endTs, limit: 4000 });
+      _historyWindowRecords = records;
+      if (statusEl) statusEl.textContent = `Date ${val} • ${records.length} reading(s) loaded`;
     } catch (err) {
       showToast(`History filter error: ${err.message}`, 'error');
+    } finally {
+      _historyLoading = false;
     }
+    _applyHistoryResolutionAndRender();
+    return;
   }
   _renderHistoryTable();
 }
 
 function _resetHistoryFilter() {
   _historyDateFilter = '';
+  _historyResolution = 0;
   const input = document.getElementById('history-date-filter');
   if (input) input.value = '';
-  _renderHistoryTable();
+  const resSel = document.getElementById('history-res-select');
+  if (resSel) resSel.value = '0';
+  _loadHistoryWindow('live');
 }
 
 async function _loadOlderHistory() {

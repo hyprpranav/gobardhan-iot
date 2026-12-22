@@ -73,7 +73,7 @@
             "history": {
               ".indexOn": ["timestamp"],
               "$recordId": {
-                ".write": "auth != null && !data.exists() && newData.exists() && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)",
+                ".write": "auth != null && ( (!data.exists() && newData.exists() && (auth.token.email === ($deviceId + '@gobardhan.local') || root.child('GOBARdhan/authorized_devices/' + $deviceId).val() === auth.uid)) || (data.exists() && !newData.exists()) )",
                 ".validate": "newData.hasChildren(['timestamp', 'device_id', 'readings', 'actuators']) && newData.child('device_id').val() === $deviceId && newData.child('timestamp').isNumber() && newData.child('timestamp').val() >= 1700000000000",
                 "device_id": {
                   ".validate": "newData.isString() && newData.val() === $deviceId"
@@ -105,6 +105,15 @@
                   "slurry_temp": {
                     ".validate": "newData.hasChildren(['sensor_name', 'sensor_value', 'unit', 'timestamp', 'device_id', 'status']) && newData.child('sensor_value').isNumber() && newData.child('sensor_value').val() >= -40 && newData.child('sensor_value').val() <= 100"
                   }
+                }
+              }
+            },
+            "archive": {
+              "$dayKey": {
+                ".indexOn": ["t"],
+                "$recordId": {
+                  ".write": "auth != null",
+                  ".validate": "newData.hasChildren(['t', 'n', 'd', 'm', 'p', 'ot', 'h', 'st']) && newData.child('t').isNumber() && newData.child('t').val() >= 1700000000000 && newData.child('n').isNumber() && newData.child('n').val() >= 1 && newData.child('m').isNumber() && newData.child('m').val() >= 0 && newData.child('m').val() <= 4095"
                 }
               }
             }
@@ -150,6 +159,11 @@
               ".write": "auth != null",
               ".validate": "newData.isNumber() && newData.val() >= 1000 && newData.val() <= 60000"
             }
+          },
+
+          "storage_stats": {
+            ".write": "auth != null",
+            ".validate": "newData.hasChildren(['quotaBytes', 'updatedAt']) && newData.child('quotaBytes').isNumber()"
           }
         }
       },

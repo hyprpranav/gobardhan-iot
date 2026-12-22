@@ -6,10 +6,12 @@
 import { fmt, calcFillPercent, methanStatus } from './utils.js';
 
 const MAX_POINTS = 30;
+const MAX_WINDOW_POINTS = 240;
 
 let chart = null;
 let analyticsBarChart = null;
 let analyticsPieChart = null;
+let liveMode = true;
 const labels = [];
 const seenTimestamps = new Set();
 
@@ -77,7 +79,7 @@ export function initChart(canvasEl) {
  * Push a new data point into the chart history (deduplicated by timestamp)
  */
 export function pushDataPoint(sensorData, slurryLevelPct) {
-  if (!chart || !sensorData) return;
+  if (!chart || !sensorData || !liveMode) return;
 
   const ts = Number(sensorData.timestamp) || Date.now();
   if (seenTimestamps.has(ts)) return;
@@ -102,6 +104,47 @@ export function pushDataPoint(sensorData, slurryLevelPct) {
   chart.update('none');
 }
 
+/**
+ * Switch live-chart between Live (Last 30) mode and a Historical Time-Window dataset.
+ */
+export function setChartMode(isLive, records = [], drumHeight = 80, includeDate = false) {
+  liveMode = Boolean(isLive);
+  if (!chart) return;
+
+  labels.length = 0;
+  seenTimestamps.clear();
+  Object.values(datasets).forEach((ds) => (ds.data.length = 0));
+
+  const sorted = [...(records || [])]
+    .filter((r) => r && Number.isFinite(Number(r.timestamp)))
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const slice = isLive ? sorted.slice(-MAX_POINTS) : sorted.slice(-MAX_WINDOW_POINTS);
+  for (const r of slice) {
+    const ts = Number(r.timestamp);
+    seenTimestamps.add(ts);
+    const d = new Date(ts);
+    const timeStr = d.toLocaleTimeString('en-IN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const labelStr = includeDate
+      ? `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${timeStr.slice(0, 5)}`
+      : timeStr;
+
+    labels.push(labelStr);
+    datasets.slurryTemp.data.push(+fmt(r.slurryTemp, 2, 0));
+    datasets.outsideTemp.data.push(+fmt(r.outsideTemp, 2, 0));
+    datasets.pressure.data.push(+fmt((Number(r.pressure) || 1013.25) / 10, 2, 0));
+    datasets.methane.data.push(+fmt((Number(r.methane) || 0) / 100, 2, 0));
+    datasets.slurryLevel.data.push(+fmt(calcFillPercent(Number(r.distance) || 0, drumHeight), 2, 0));
+  }
+
+  chart.update('none');
+}
+
 function _push(key, value) {
   const ds = datasets[key];
   if (!ds) return;
@@ -122,6 +165,7 @@ export function computeAnalytics(records = [], drumHeight = 80) {
       avgPressure: 0,
       slotAverages: [],
       daySlotRows: [],
+      hourlyRows: [],
       distribution: { LOW: 0, NORMAL: 0, HIGH: 0, DANGER: 0 },
     };
   }
@@ -138,6 +182,7 @@ export function computeAnalytics(records = [], drumHeight = 80) {
   slotOrder.forEach((s) => slotAcc.set(s, { slot: s, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0 }));
 
   const daySlotAcc = new Map();
+  const hourAcc = new Map();
   const distribution = { LOW: 0, NORMAL: 0, HIGH: 0, DANGER: 0 };
 
   let sumMethane = 0;
@@ -149,7 +194,9 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     const ts = Number(r.timestamp) || Date.now();
     const d = new Date(ts);
     const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const slot = getSlot(d.getHours());
+    const hourNum = d.getHours();
+    const hourKey = `${dayStr} ${String(hourNum).padStart(2, '0')}:00`;
+    const slot = getSlot(hourNum);
 
     const methane = Number(r.methane) || 0;
     const slurry = calcFillPercent(Number(r.distance) || 0, drumHeight);
@@ -181,6 +228,16 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     dsEntry.slurry += slurry;
     dsEntry.temp += temp;
     dsEntry.pressure += pressure;
+
+    if (!hourAcc.has(hourKey)) {
+      hourAcc.set(hourKey, { hourKey, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0 });
+    }
+    const hEntry = hourAcc.get(hourKey);
+    hEntry.count += 1;
+    hEntry.methane += methane;
+    hEntry.slurry += slurry;
+    hEntry.temp += temp;
+    hEntry.pressure += pressure;
   }
 
   const n = records.length;
@@ -208,6 +265,17 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     }))
     .sort((a, b) => b.day.localeCompare(a.day));
 
+  const hourlyRows = Array.from(hourAcc.values())
+    .map((e) => ({
+      hourKey: e.hourKey,
+      count: e.count,
+      avgMethane: +(e.methane / e.count).toFixed(1),
+      avgSlurry: +(e.slurry / e.count).toFixed(1),
+      avgTemp: +(e.temp / e.count).toFixed(1),
+      avgPressure: +(e.pressure / e.count).toFixed(1),
+    }))
+    .sort((a, b) => b.hourKey.localeCompare(a.hourKey));
+
   return {
     total: n,
     avgMethane: +(sumMethane / n).toFixed(1),
@@ -216,6 +284,7 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     avgPressure: +(sumPressure / n).toFixed(1),
     slotAverages,
     daySlotRows,
+    hourlyRows,
     distribution,
   };
 }
@@ -333,5 +402,6 @@ export function destroyChart() {
   }
   labels.length = 0;
   seenTimestamps.clear();
+  liveMode = true;
   Object.values(datasets).forEach((ds) => (ds.data.length = 0));
 }

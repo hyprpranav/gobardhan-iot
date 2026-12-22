@@ -88,6 +88,8 @@ export function getDevicePaths(deviceId = DEVICE_ID) {
     statusWifiRssi: `${base}/status/wifi_rssi`,
     sensorsLatest: `${base}/sensors/latest`,
     sensorsHistory: `${base}/sensors/history`,
+    sensorsArchive: `${base}/sensors/archive`,
+    storageStats: `${base}/storage_stats`,
     commandsPending: `${base}/commands/pending`,
     commandsAcknowledged: `${base}/commands/acknowledged`,
     commandsExecuted: `${base}/commands/executed`,
