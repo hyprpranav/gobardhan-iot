@@ -805,3 +805,53 @@ export async function compressAndArchiveRawHistory({ keepLatestCount = 30, prune
     archiveBytesWritten,
   };
 }
+
+/**
+ * Fetch ALL permanent telemetry from start-to-now across both
+ * `sensors/archive` (all day buckets) and `sensors/history` (live buffer),
+ * deduplicated by timestamp and sorted oldest -> newest.
+ */
+export async function fetchAllPermanentHistory() {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+  const byTs = new Map();
+
+  const [archSnap, histSnap] = await Promise.all([
+    get(ref(_db, paths.sensorsArchive)).catch(() => null),
+    get(ref(_db, paths.sensorsHistory)).catch(() => null),
+  ]);
+
+  if (archSnap && archSnap.exists()) {
+    archSnap.forEach((dayChild) => {
+      const dayKey = dayChild.key;
+      dayChild.forEach((recChild) => {
+        const expanded = expandArchiveRecord(recChild.val(), `${dayKey}_${recChild.key}`);
+        if (expanded) {
+          byTs.set(expanded.timestamp, expanded);
+        }
+      });
+    });
+  }
+
+  if (histSnap && histSnap.exists()) {
+    histSnap.forEach((child) => {
+      const pkt = normalizeTelemetryPacket(child.val(), child.key);
+      if (pkt) {
+        byTs.set(pkt.timestamp, pkt);
+      }
+    });
+  }
+
+  return Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+/**
+ * Fetch the full raw Firebase snapshot of `GOBARdhan/devices/esp32_01`
+ * (status, sensors, commands, system, configuration, storage_stats) for Admin System Backup.
+ */
+export async function fetchFullDeviceBackup() {
+  await ensureFirebaseReady();
+  const paths = getDevicePaths(DEVICE_ID);
+  const snap = await get(ref(_db, paths.root));
+  return snap.exists() ? snap.val() : {};
+}

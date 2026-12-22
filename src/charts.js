@@ -230,7 +230,7 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     dsEntry.pressure += pressure;
 
     if (!hourAcc.has(hourKey)) {
-      hourAcc.set(hourKey, { hourKey, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0 });
+      hourAcc.set(hourKey, { hourKey, count: 0, methane: 0, slurry: 0, temp: 0, pressure: 0, peakMethane: 0 });
     }
     const hEntry = hourAcc.get(hourKey);
     hEntry.count += 1;
@@ -238,6 +238,7 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     hEntry.slurry += slurry;
     hEntry.temp += temp;
     hEntry.pressure += pressure;
+    if (methane > hEntry.peakMethane) hEntry.peakMethane = Math.round(methane);
   }
 
   const n = records.length;
@@ -267,12 +268,14 @@ export function computeAnalytics(records = [], drumHeight = 80) {
 
   const hourlyRows = Array.from(hourAcc.values())
     .map((e) => ({
+      hour: e.hourKey,
       hourKey: e.hourKey,
       count: e.count,
       avgMethane: +(e.methane / e.count).toFixed(1),
       avgSlurry: +(e.slurry / e.count).toFixed(1),
       avgTemp: +(e.temp / e.count).toFixed(1),
       avgPressure: +(e.pressure / e.count).toFixed(1),
+      peakMethane: e.peakMethane,
     }))
     .sort((a, b) => b.hourKey.localeCompare(a.hourKey));
 
@@ -287,6 +290,66 @@ export function computeAnalytics(records = [], drumHeight = 80) {
     hourlyRows,
     distribution,
   };
+}
+
+/**
+ * Summarize shared hardware readings per local YYYY-MM-DD date for the Analytics Big Calendar.
+ */
+export function summarizeRecordsByDate(records = [], drumHeight = 80) {
+  const byDate = new Map();
+  for (const r of records) {
+    if (!r || !r.timestamp) continue;
+    const d = new Date(r.timestamp);
+    const dayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!byDate.has(dayStr)) {
+      byDate.set(dayStr, {
+        dateKey: dayStr,
+        records: [],
+        count: 0,
+        sumMethane: 0,
+        peakMethane: 0,
+        sumSlurry: 0,
+        sumTemp: 0,
+        sumOutsideTemp: 0,
+        sumHumidity: 0,
+        sumPressure: 0,
+        emergencyCount: 0,
+      });
+    }
+    const entry = byDate.get(dayStr);
+    const m = Number(r.methane) || 0;
+    const fill = calcFillPercent(Number(r.distance) || 0, drumHeight);
+    entry.records.push(r);
+    entry.count += Number(r.mergedCount) || 1;
+    entry.sumMethane += m;
+    if (m > entry.peakMethane) entry.peakMethane = Math.round(m);
+    entry.sumSlurry += fill;
+    entry.sumTemp += Number(r.slurryTemp) || 0;
+    entry.sumOutsideTemp += Number(r.outsideTemp) || 0;
+    entry.sumHumidity += Number(r.humidity) || 0;
+    entry.sumPressure += Number(r.pressure) || 0;
+    if (r.emergency) entry.emergencyCount += 1;
+  }
+
+  const out = new Map();
+  for (const [k, e] of byDate.entries()) {
+    const n = e.records.length || 1;
+    out.set(k, {
+      dateKey: k,
+      records: e.records.sort((a, b) => b.timestamp - a.timestamp),
+      sampleRows: n,
+      count: e.count,
+      avgMethane: Math.round(e.sumMethane / n),
+      peakMethane: e.peakMethane,
+      avgSlurry: +(e.sumSlurry / n).toFixed(1),
+      avgSlurryTemp: +(e.sumTemp / n).toFixed(1),
+      avgOutsideTemp: +(e.sumOutsideTemp / n).toFixed(1),
+      avgHumidity: Math.round(e.sumHumidity / n),
+      avgPressure: +(e.sumPressure / n).toFixed(1),
+      emergencyCount: e.emergencyCount,
+    });
+  }
+  return out;
 }
 
 /**

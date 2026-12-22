@@ -16,6 +16,7 @@ import {
   pushDataPoint,
   setChartMode,
   computeAnalytics,
+  summarizeRecordsByDate,
   renderAnalyticsCharts,
   resizeCharts,
   destroyChart,
@@ -24,6 +25,24 @@ import {
   resampleReadings,
   formatBytes,
 } from './compressionEngine.js';
+import {
+  detectDeviceLocation,
+  searchCityLocation,
+  fetchWeatherBundle,
+  compareThermalSensors,
+  buildMonthCalendarMatrix,
+  weatherCodeLabel,
+} from './weatherService.js';
+import {
+  rowsToCsv,
+  buildAllSensorTable,
+  buildSingleSensorTable,
+  buildWeatherHistoryTable,
+  buildComparisonAndGasEstimateTable,
+  buildUsersTable,
+  sanitizeUsersForExport,
+  downloadBlobFile,
+} from './exportService.js';
 import masterInoCode from '../esp32/gobardhan_esp32.ino?raw';
 import stepperInoCode from '../esp32/gobardhan_stepper_esp32.ino?raw';
 import {
@@ -37,7 +56,6 @@ let drumHeight = 80; // cm — configurable
 let sensorData = null;
 let clockTimer = null;
 let _unsubs = [];
-let _lastUserLogWriteMs = 0;
 
 // Deduplicated history store keyed by recordId
 const _historyMap = new Map();
@@ -54,8 +72,21 @@ let _storageQuotaBytes = Number(localStorage.getItem('gb_storage_quota_bytes')) 
 let _autoCompressEnabled = localStorage.getItem('gb_auto_compress') !== 'false';
 let _autoCompressBusy = false;
 let _lastAutoCompressMs = 0;
-let _analyticsWindow = 'all';
+let _analyticsWindow = 'month';
 let _analyticsTableMode = 'slots';
+let _analyticsRecordsCache = [];
+let _analyticsCalDate = new Date();
+let _analyticsSelectedDay = '';
+
+// Weather, Location & Animated Climate Calendar state
+let _weatherLoc = null;
+let _weatherBundle = null;
+let _weatherLoading = false;
+let _weatherError = '';
+let _weatherMonths = 6;
+let _weatherMapType = 'h'; // 'h' = Google Hybrid Satellite+Roads, 'k' = Satellite, 'm' = Road Map
+let _weatherCalDate = new Date();
+let _weatherSelectedDay = '';
 
 // Admin & Analytics caches
 let _cachedUsers = [];
@@ -86,6 +117,10 @@ const icons = {
   palette: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.098 19.902a3.75 3.75 0 0 0 5.304 0l6.401-6.402M6.75 21A3.75 3.75 0 0 1 3 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 0 0 3.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008Z"/></svg>`,
   bar: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 14.25v2.25m3-4.5v4.5m3-6.75v6.75m3-9v9M6 20.25h12A2.25 2.25 0 0 0 20.25 18V6A2.25 2.25 0 0 0 18 3.75H6A2.25 2.25 0 0 0 3.75 6v12A2.25 2.25 0 0 0 6 20.25Z"/></svg>`,
   code: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5"/></svg>`,
+  sun: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z"/></svg>`,
+  mapPin: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"/></svg>`,
+  calendar: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 0 1 2.25-2.25h13.5A2.25 2.25 0 0 1 21 7.5v11.25m-18 0A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75m-18 0v-7.5A2.25 2.25 0 0 1 5.25 9h13.5A2.25 2.25 0 0 1 21 11.25v7.5"/></svg>`,
+  download: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>`,
 };
 
 // ---- Theme Helper ----
@@ -116,7 +151,9 @@ export function renderDashboard(container, onLogout) {
   _oldestLoadedTs = null;
   _historyError = null;
   _historyLoading = true;
-  _lastUserLogWriteMs = 0;
+  _analyticsRecordsCache = [];
+  _analyticsSelectedDay = '';
+  _analyticsCalDate = new Date();
 
   const session = auth.getSession() || {
     username: auth.ADMIN_USERNAME,
@@ -155,6 +192,12 @@ export function renderDashboard(container, onLogout) {
         </button>
         <button class="sidebar__nav-item" data-section="analytics">
           ${icons.bar} Analytics
+        </button>
+        <button class="sidebar__nav-item" data-section="weather">
+          ${icons.sun} Weather &amp; Climate
+        </button>
+        <button class="sidebar__nav-item" data-section="export">
+          ${icons.download} Export Center
         </button>
 
         <div class="sidebar__section-label">Hardware Link</div>
@@ -301,6 +344,28 @@ export function renderDashboard(container, onLogout) {
             <div class="summary-card__label">Pressure</div>
             <div class="summary-card__value" id="sum-pressure">—</div>
             <div class="summary-card__sub">hPa</div>
+          </div>
+        </section>
+
+        <!-- Overview: Compact Location & Local Weather Comparison Strip -->
+        <section class="overview-weather-strip" id="overview-weather-strip" data-views="overview">
+          <div class="owx-left">
+            <span class="owx-pin">${icons.mapPin}</span>
+            <div>
+              <div class="owx-title">
+                <strong id="ov-wx-city">Detecting device location…</strong>
+                <span class="role-pill user" id="ov-wx-source">GPS / IP</span>
+              </div>
+              <div class="owx-sub" id="ov-wx-summary">Fetching local weather to compare against DHT11 &amp; DS18B20 slurry sensors…</div>
+            </div>
+          </div>
+          <div class="owx-metrics" id="ov-wx-deltas">
+            <div class="owx-chip"><span>Ambient Weather</span><strong id="ov-wx-temp">—</strong></div>
+            <div class="owx-chip"><span>Slurry vs Weather</span><strong id="ov-wx-slurry-diff">—</strong></div>
+          </div>
+          <div class="owx-actions">
+            <button class="btn-history btn-history--ghost" id="btn-ov-enable-gps">${icons.mapPin} Allow GPS</button>
+            <button class="btn-history" id="btn-ov-open-weather">${icons.sun} Weather &amp; Climate</button>
           </div>
         </section>
 
@@ -664,16 +729,16 @@ export function renderDashboard(container, onLogout) {
           </div>
         </section>
 
-        <!-- Day & Time Analytics Section (Admin & Users) -->
+        <!-- Day & Time Analytics Section (Shared Hardware Data + Big Calendar) -->
         <div class="section-title" data-views="analytics">
-          ${icons.bar} Day &amp; Time Analytics
+          ${icons.bar} Shared Hardware Analytics &amp; Calendar
         </div>
         <section class="panel-card" id="section-analytics" data-views="analytics">
           <div class="panel-card__header">
             <div>
-              <div class="panel-subtitle">Calculated Averages &amp; Distribution</div>
+              <div class="panel-subtitle">Unified Device Analytics &amp; Calendar Explorer</div>
               <div class="panel-caption" id="analytics-scope-desc">
-                ${adminMode ? 'Inspect global ESP32 history or select any user\'s recorded session data.' : `Viewing recorded analytics for @${_escapeHtml(session.username)}`}
+                Shared Hardware Telemetry (esp32_01) — Live &amp; permanent data visible identically across all user and admin logins.
               </div>
             </div>
             <div class="analytics-controls">
@@ -683,20 +748,22 @@ export function renderDashboard(container, onLogout) {
                   <option value="all">Cached / Recent</option>
                   <option value="20m">Last 20 Min</option>
                   <option value="40m">Last 40 Min</option>
-                  <option value="day" selected>Past 24 Hours (Day)</option>
+                  <option value="day">Past 24 Hours (Day)</option>
                   <option value="week">Past 7 Days (Week)</option>
-                  <option value="month">Past 30 Days (Month)</option>
-                </select>
-              </label>
-              <label class="history-control-label">
-                Data Scope:
-                <select id="analytics-user-select" class="history-select">
-                  ${adminMode ? `<option value="__global__">Global Device (esp32_01)</option>` : ''}
-                  <option value="${_escapeHtml(session.username)}" ${!adminMode ? 'selected' : ''}>My Session (@${_escapeHtml(session.username)})</option>
-                  ${!adminMode ? `<option value="__global__">Global Device (esp32_01)</option>` : ''}
+                  <option value="month" selected>Past 30 Days (Month)</option>
                 </select>
               </label>
               <button class="btn-history" id="btn-refresh-analytics">${icons.refresh} Refresh</button>
+            </div>
+          </div>
+
+          <!-- Small Weather Average Summary inside Analytics -->
+          <div class="an-weather-strip" id="an-weather-strip">
+            <div class="an-wx-badge">${icons.sun} <span>Local Weather Context:</span> <strong id="an-wx-loc">Detecting…</strong></div>
+            <div class="an-wx-stats">
+              <span>1M Weekly Avg: <strong id="an-wx-1m">—</strong></span>
+              <span>6M Climate Avg: <strong id="an-wx-6m">—</strong></span>
+              <span>Thermal Outlook: <strong id="an-wx-verdict">—</strong></span>
             </div>
           </div>
 
@@ -716,6 +783,35 @@ export function renderDashboard(container, onLogout) {
             <div class="analytics-kpi">
               <span class="analytics-kpi__label">Avg Slurry Temp</span>
               <strong class="analytics-kpi__value" id="an-temp">—</strong>
+            </div>
+          </div>
+
+          <!-- Big Monthly Sensor Calendar + Side/Below Day Inspector -->
+          <div class="analytics-calendar-panel">
+            <div class="cal-header">
+              <div>
+                <div class="analytics-chart-title">${icons.calendar} Daily Hardware Telemetry Calendar (Click any date)</div>
+                <div class="panel-caption">Shows recorded hardware activity per day across the month — click a date to inspect full day sensor averages.</div>
+              </div>
+              <div class="cal-nav-controls">
+                <button class="btn-history btn-history--ghost" id="btn-an-cal-prev">&larr; Prev</button>
+                <strong class="cal-month-title" id="an-cal-title">—</strong>
+                <button class="btn-history btn-history--ghost" id="btn-an-cal-next">Next &rarr;</button>
+                <button class="btn-history" id="btn-an-cal-today">Today</button>
+              </div>
+            </div>
+
+            <div class="analytics-calendar-layout">
+              <div class="big-calendar-wrap">
+                <div class="cal-weekdays">
+                  <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+                </div>
+                <div class="big-calendar-grid" id="an-calendar-grid"></div>
+              </div>
+
+              <aside class="cal-day-inspector" id="an-day-inspector">
+                <div class="cal-inspector__empty">Select a date on the calendar to inspect recorded hardware data for that day.</div>
+              </aside>
             </div>
           </div>
 
@@ -755,6 +851,366 @@ export function renderDashboard(container, onLogout) {
                 <tr><td colspan="7" class="history-empty">No analytics data yet.</td></tr>
               </tbody>
             </table>
+          </div>
+        </section>
+
+        <!-- Dedicated Weather & Climate Intelligence Section -->
+        <div class="section-title" data-views="weather">
+          ${icons.sun} Weather, Location &amp; Thermal Comparison
+        </div>
+        <section class="weather-view-stack" id="section-weather" data-views="weather">
+
+          <!-- Location & Climate Controls Card -->
+          <div class="panel-card">
+            <div class="panel-card__header">
+              <div>
+                <div class="panel-subtitle">${icons.mapPin} Device Location &amp; 6-Month Meteorological Access</div>
+                <div class="panel-caption" id="wx-location-caption">Detecting exact device GPS / network coordinates and climate history…</div>
+              </div>
+              <div class="wx-toolbar-actions">
+                <button class="btn-history" id="btn-wx-gps">${icons.mapPin} Detect Exact GPS</button>
+                <div class="wx-city-search">
+                  <input type="text" id="wx-city-input" class="history-input" placeholder="Search city (e.g. Madurai)" aria-label="Search city" />
+                  <button class="btn-history btn-history--ghost" id="btn-wx-city-go">Set City</button>
+                </div>
+                <label class="history-control-label">
+                  History:
+                  <select id="wx-months-select" class="history-select">
+                    <option value="1">Past 1 Month</option>
+                    <option value="3">Past 3 Months</option>
+                    <option value="6" selected>Past 6 Months</option>
+                  </select>
+                </label>
+                <button class="btn-history btn-history--ghost" id="btn-wx-refresh">${icons.refresh} Refresh</button>
+              </div>
+            </div>
+
+            <!-- 3-Way Sensor vs Local Weather Comparison -->
+            <div class="wx-compare-grid">
+              <div class="wx-compare-card">
+                <span class="wx-card-tag">Local Weather (Open-Meteo)</span>
+                <strong class="wx-big-val" id="wx-local-temp">-- °C</strong>
+                <div class="wx-sub-row">Humidity: <strong id="wx-local-hum">--%</strong> • <span id="wx-local-cond">—</span></div>
+                <div class="wx-meta-row" id="wx-local-coords">Lat: —, Lon: —</div>
+              </div>
+
+              <div class="wx-compare-card">
+                <span class="wx-card-tag">Product DHT11 (Outside Probe)</span>
+                <strong class="wx-big-val" id="wx-dht-temp">-- °C</strong>
+                <div class="wx-sub-row">Humidity: <strong id="wx-dht-hum">--%</strong></div>
+                <div class="wx-delta-row">Δ vs Local Weather: <strong id="wx-diff-dht-wx">—</strong></div>
+              </div>
+
+              <div class="wx-compare-card">
+                <span class="wx-card-tag">Product DS18B20 (Slurry Core)</span>
+                <strong class="wx-big-val" id="wx-slurry-temp">-- °C</strong>
+                <div class="wx-sub-row">Target Digester Range: <strong>30°C – 40°C</strong></div>
+                <div class="wx-delta-row">Δ Slurry vs DHT11: <strong id="wx-diff-slurry-dht">—</strong> • vs Weather: <strong id="wx-diff-slurry-wx">—</strong></div>
+              </div>
+            </div>
+
+            <!-- Threshold Adjustment & Error/Drift Recommendations -->
+            <div class="wx-advisor-box" id="wx-advisor-box">
+              <div class="wx-advisor-header">
+                <strong>Thermal Threshold &amp; Deviation Advisor</strong>
+                <span class="sensor-card__status-badge normal" id="wx-compare-status">INITIALIZING</span>
+              </div>
+              <ul class="wx-recommendations-list" id="wx-recommendations-list">
+                <li>Waiting for local weather and ESP32 sensor readings…</li>
+              </ul>
+            </div>
+
+            <!-- Live Exact Location Google Maps Satellite / Road View -->
+            <div class="wx-map-card" id="wx-map-card">
+              <div class="wx-map-toolbar">
+                <div class="wx-map-title">
+                  ${icons.mapPin}
+                  <span id="wx-map-label">Exact Site Map (Satellite View)</span>
+                </div>
+                <div class="wx-map-controls">
+                  <button type="button" class="btn-window active" data-map-type="h">Satellite + Roads</button>
+                  <button type="button" class="btn-window" data-map-type="k">Pure Satellite</button>
+                  <button type="button" class="btn-window" data-map-type="m">Road Map</button>
+                  <a id="wx-map-ext-link" href="https://maps.google.com" target="_blank" rel="noopener noreferrer" class="btn-history btn-history--ghost">Open Maps &nearr;</a>
+                </div>
+              </div>
+              <div class="wx-map-frame-wrap" id="wx-map-frame-wrap">
+                <div class="wx-map-placeholder">Allow location access or select a city to load live Google Maps Satellite view of your digester site.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Soil Type, Climate Regime & Final Slurry Conclusion Card -->
+          <div class="panel-card" id="wx-conclusion-card">
+            <div class="panel-card__header">
+              <div>
+                <div class="panel-subtitle">Regional Climate, Soil Thermal Profile &amp; Final Slurry Conclusion</div>
+                <div class="panel-caption">Computed from up to 6 months of local meteorological, soil thermal (0–7 cm), and humidity averages.</div>
+              </div>
+              <span class="sensor-card__status-badge normal" id="wx-verdict-badge">EVALUATING…</span>
+            </div>
+
+            <div class="wx-profile-grid">
+              <div class="storage-metric">
+                <span>Climate Regime</span>
+                <strong id="wx-profile-zone">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>Estimated Soil / Ground Profile</span>
+                <strong id="wx-profile-soil">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>6M Climate Averages</span>
+                <strong id="wx-profile-6m">—</strong>
+              </div>
+              <div class="storage-metric">
+                <span>Suitability Score</span>
+                <strong id="wx-profile-score">—</strong>
+              </div>
+            </div>
+
+            <div class="wx-conclusion-summary">
+              <strong id="wx-conclusion-verdict">Calculating climate viability…</strong>
+              <ul class="wx-recommendations-list" id="wx-conclusion-steps">
+                <li>Loading 6-month climate history…</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Animated Climate Calendar (Clickable up to 6 Months) -->
+          <div class="panel-card">
+            <div class="cal-header">
+              <div>
+                <div class="panel-subtitle">${icons.calendar} Interactive Animated Climate &amp; Slurry Calendar</div>
+                <div class="panel-caption">Click any date across the past 6 months to view animated daily weather, soil warmth, and recorded ESP32 slurry metrics.</div>
+              </div>
+              <div class="cal-nav-controls">
+                <button class="btn-history btn-history--ghost" id="btn-wx-cal-prev">&larr; Prev</button>
+                <strong class="cal-month-title" id="wx-cal-title">—</strong>
+                <button class="btn-history btn-history--ghost" id="btn-wx-cal-next">Next &rarr;</button>
+              </div>
+            </div>
+
+            <div class="analytics-calendar-layout">
+              <div class="big-calendar-wrap">
+                <div class="cal-weekdays">
+                  <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+                </div>
+                <div class="big-calendar-grid wx-calendar-grid" id="wx-calendar-grid"></div>
+              </div>
+
+              <aside class="cal-day-inspector" id="wx-day-inspector">
+                <div class="cal-inspector__empty">Click any date on the climate calendar to inspect daily weather, soil profile, and digester correlation.</div>
+              </aside>
+            </div>
+          </div>
+
+          <!-- Weekly Climate Averages Table -->
+          <div class="panel-card">
+            <div class="panel-card__header">
+              <div>
+                <div class="panel-subtitle">Weekly Climate &amp; Digester Suitability Averages</div>
+                <div class="panel-caption">Week-by-week historical temperature, humidity, rainfall, and digester rating over the selected window.</div>
+              </div>
+            </div>
+            <div class="history-table-wrap">
+              <table class="history-table">
+                <thead>
+                  <tr>
+                    <th>Week Window</th>
+                    <th>Avg Temp</th>
+                    <th>Min / Max</th>
+                    <th>Avg Humidity</th>
+                    <th>Rainfall</th>
+                    <th>Soil Temp</th>
+                    <th>Digester Rating</th>
+                  </tr>
+                </thead>
+                <tbody id="wx-weekly-tbody">
+                  <tr><td colspan="7" class="history-empty">Loading weekly climate data…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+        </section>
+
+        <!-- Dedicated Export Center Section (All Users + Admin Full System Backup) -->
+        <div class="section-title" data-views="export">
+          ${icons.download} Data Export &amp; Reports Center
+        </div>
+        <section class="export-view-stack" id="section-export" data-views="export">
+          <div class="panel-card">
+            <div class="panel-card__header">
+              <div>
+                <div class="panel-subtitle">${icons.download} Categorized Data Downloads</div>
+                <div class="panel-caption">
+                  Download sensor telemetry from start-to-now, single-sensor streams, custom date ranges, 6-month weather &amp; location datasets, or combined gas estimation reports.
+                </div>
+              </div>
+              <span class="role-pill ${adminMode ? 'admin' : 'user'}">${adminMode ? 'ADMIN FULL ACCESS' : 'USER EXPORT ACCESS'}</span>
+            </div>
+
+            <div class="export-cards-grid">
+
+              <!-- Card 1: All Sensor Readings (Start-to-Now / Window) -->
+              <div class="export-card">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.activity}</div>
+                  <div>
+                    <strong>All Sensor Readings</strong>
+                    <span>Complete multi-sensor log from start to now</span>
+                  </div>
+                </div>
+                <label class="export-field-label">
+                  Time Scope:
+                  <select id="exp-all-scope" class="history-select">
+                    <option value="all" selected>Start to Now (Full Permanent Archive + Live)</option>
+                    <option value="month">Past 30 Days</option>
+                    <option value="week">Past 7 Days</option>
+                    <option value="day">Past 24 Hours</option>
+                  </select>
+                </label>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-all-csv">${icons.download} CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-all-json">${icons.download} JSON</button>
+                </div>
+              </div>
+
+              <!-- Card 2: Single Sensor Stream Only -->
+              <div class="export-card">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.gauge}</div>
+                  <div>
+                    <strong>Single Sensor Only</strong>
+                    <span>Export one specific hardware sensor stream alone</span>
+                  </div>
+                </div>
+                <div class="export-fields-stack">
+                  <label class="export-field-label">
+                    Sensor:
+                    <select id="exp-single-sensor" class="history-select">
+                      <option value="methane">Methane Gas (MQ-4 ADC)</option>
+                      <option value="slurry">Slurry Level &amp; Distance (HC-SR04)</option>
+                      <option value="pressure">Drum Pressure (BMP180 hPa)</option>
+                      <option value="slurry_temp">Slurry Core Temp (DS18B20 °C)</option>
+                      <option value="outside_climate">Outside Temp &amp; Humidity (DHT11)</option>
+                    </select>
+                  </label>
+                  <label class="export-field-label">
+                    Range:
+                    <select id="exp-single-scope" class="history-select">
+                      <option value="all" selected>Start to Now</option>
+                      <option value="month">Past 30 Days</option>
+                      <option value="week">Past 7 Days</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-single-csv">${icons.download} CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-single-json">${icons.download} JSON</button>
+                </div>
+              </div>
+
+              <!-- Card 3: Custom Date-Range (From -> To) -->
+              <div class="export-card">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.calendar}</div>
+                  <div>
+                    <strong>Custom Date-to-Date Export</strong>
+                    <span>Filter telemetry between any Start &amp; End calendar dates</span>
+                  </div>
+                </div>
+                <div class="export-date-pair">
+                  <label class="export-field-label">
+                    From:
+                    <input type="date" id="exp-date-from" class="history-input" />
+                  </label>
+                  <label class="export-field-label">
+                    To:
+                    <input type="date" id="exp-date-to" class="history-input" />
+                  </label>
+                </div>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-range-csv">${icons.download} CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-range-json">${icons.download} JSON</button>
+                </div>
+              </div>
+
+              <!-- Card 4: Weather, Climate & GPS Location Dataset -->
+              <div class="export-card">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.sun}</div>
+                  <div>
+                    <strong>Weather, Climate &amp; Location</strong>
+                    <span>GPS site info, 6-month daily weather &amp; soil profile</span>
+                  </div>
+                </div>
+                <div class="export-card__meta" id="exp-wx-meta">Location &amp; 6-month weather ready</div>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-wx-csv">${icons.download} Weather CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-wx-json">${icons.download} Full Climate JSON</button>
+                </div>
+              </div>
+
+              <!-- Card 5: Thermal Comparison & Estimated Biogas Output -->
+              <div class="export-card">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.flame}</div>
+                  <div>
+                    <strong>Comparison &amp; Gas Estimate</strong>
+                    <span>Weather vs DHT11 vs DS18B20 deltas + estimated biogas hours</span>
+                  </div>
+                </div>
+                <label class="export-field-label">
+                  Period:
+                  <select id="exp-cmp-scope" class="history-select">
+                    <option value="all" selected>Start to Now</option>
+                    <option value="month">Past 30 Days</option>
+                    <option value="week">Past 7 Days</option>
+                  </select>
+                </label>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-cmp-csv">${icons.download} Report CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-cmp-json">${icons.download} Report JSON</button>
+                </div>
+              </div>
+
+              ${adminMode ? `
+              <!-- Card 6 (Admin Only): Users Directory & Requests -->
+              <div class="export-card export-card--admin">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.users}</div>
+                  <div>
+                    <strong>Users &amp; Registration Log <span class="role-pill admin">ADMIN</span></strong>
+                    <span>Registered user count, emails, register IDs, registration dates &amp; requests</span>
+                  </div>
+                </div>
+                <div class="export-card__meta" id="exp-admin-users-meta">Includes approved users &amp; pending sign-up requests</div>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-users-csv">${icons.download} Users CSV</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-users-json">${icons.download} Users + Requests JSON</button>
+                </div>
+              </div>
+
+              <!-- Card 7 (Admin Only): Complete Overall System Backup -->
+              <div class="export-card export-card--admin">
+                <div class="export-card__head">
+                  <div class="export-card__icon">${icons.cpu}</div>
+                  <div>
+                    <strong>Overall Complete System Export <span class="role-pill admin">ADMIN</span></strong>
+                    <span>Everything: full RTDB device tree, all sensors, weather, gas estimates &amp; users</span>
+                  </div>
+                </div>
+                <div class="export-card__meta">Complete start-to-now snapshot of the entire GOBARdhan platform</div>
+                <div class="export-card__actions">
+                  <button type="button" class="btn-history" id="btn-exp-system-json">${icons.download} Full System JSON</button>
+                  <button type="button" class="btn-history btn-history--ghost" id="btn-exp-system-csv">${icons.download} Master CSV</button>
+                </div>
+              </div>
+              ` : ''}
+
+            </div>
           </div>
         </section>
 
@@ -1028,7 +1484,7 @@ export function renderDashboard(container, onLogout) {
       await auth.ensureAdminSeeded();
       await Promise.all([_loadAdminRequests(), _loadAdminUsers()]);
     }
-    await Promise.all([_refreshAnalytics(), _refreshStorageCard()]);
+    await Promise.all([_refreshAnalytics(), _refreshStorageCard(), _initWeatherModule()]);
   }).catch((err) => {
     _historyLoading = false;
     _historyError = err?.message || 'Unable to start connection manager';
@@ -1092,6 +1548,10 @@ function _showPage(pageName) {
   } else if (page === 'analytics') {
     _refreshAnalytics();
     resizeCharts();
+  } else if (page === 'weather') {
+    _renderWeatherSection();
+  } else if (page === 'export') {
+    _initExportSectionDefaults();
   } else if (page === 'requests' && auth.isAdmin()) {
     _loadAdminRequests();
   } else if (page === 'users' && auth.isAdmin()) {
@@ -1274,8 +1734,58 @@ function _wireEvents(onLogout) {
     document.getElementById('btn-an-tab-slots')?.classList.remove('active');
     _refreshAnalytics();
   });
-  document.getElementById('analytics-user-select')?.addEventListener('change', _refreshAnalytics);
   document.getElementById('btn-refresh-analytics')?.addEventListener('click', _refreshAnalytics);
+  document.getElementById('btn-an-cal-prev')?.addEventListener('click', () => _shiftAnalyticsCalMonth(-1));
+  document.getElementById('btn-an-cal-next')?.addEventListener('click', () => _shiftAnalyticsCalMonth(1));
+  document.getElementById('btn-an-cal-today')?.addEventListener('click', () => {
+    _analyticsCalDate = new Date();
+    _analyticsSelectedDay = _todayYmd();
+    _renderAnalyticsCalendar();
+  });
+
+  // Overview Location & Weather Strip + Dedicated Weather & Climate Section controls
+  document.getElementById('btn-ov-open-weather')?.addEventListener('click', () => _showPage('weather'));
+  document.getElementById('btn-ov-enable-gps')?.addEventListener('click', () => _refreshLocationAndWeather({ forceGpsPrompt: true }));
+  document.getElementById('btn-wx-gps')?.addEventListener('click', () => _refreshLocationAndWeather({ forceGpsPrompt: true }));
+  document.getElementById('btn-wx-refresh')?.addEventListener('click', () => _refreshLocationAndWeather({ forceGpsPrompt: false }));
+  document.getElementById('btn-wx-city-go')?.addEventListener('click', _handleManualCitySearch);
+  document.getElementById('wx-city-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      _handleManualCitySearch();
+    }
+  });
+  document.getElementById('wx-months-select')?.addEventListener('change', (e) => {
+    _weatherMonths = Number(e.target.value) || 6;
+    _reloadWeatherBundleOnly();
+  });
+  document.getElementById('btn-wx-cal-prev')?.addEventListener('click', () => _shiftWeatherCalMonth(-1));
+  document.getElementById('btn-wx-cal-next')?.addEventListener('click', () => _shiftWeatherCalMonth(1));
+  document.querySelectorAll('#wx-map-card [data-map-type]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      _weatherMapType = btn.dataset.mapType || 'h';
+      document.querySelectorAll('#wx-map-card [data-map-type]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mapType === _weatherMapType);
+      });
+      _renderWeatherMap();
+    });
+  });
+
+  // Export Center handlers
+  document.getElementById('btn-exp-all-csv')?.addEventListener('click', () => _exportAllSensors('csv'));
+  document.getElementById('btn-exp-all-json')?.addEventListener('click', () => _exportAllSensors('json'));
+  document.getElementById('btn-exp-single-csv')?.addEventListener('click', () => _exportSingleSensor('csv'));
+  document.getElementById('btn-exp-single-json')?.addEventListener('click', () => _exportSingleSensor('json'));
+  document.getElementById('btn-exp-range-csv')?.addEventListener('click', () => _exportDateRange('csv'));
+  document.getElementById('btn-exp-range-json')?.addEventListener('click', () => _exportDateRange('json'));
+  document.getElementById('btn-exp-wx-csv')?.addEventListener('click', () => _exportWeatherData('csv'));
+  document.getElementById('btn-exp-wx-json')?.addEventListener('click', () => _exportWeatherData('json'));
+  document.getElementById('btn-exp-cmp-csv')?.addEventListener('click', () => _exportComparisonGas('csv'));
+  document.getElementById('btn-exp-cmp-json')?.addEventListener('click', () => _exportComparisonGas('json'));
+  document.getElementById('btn-exp-users-csv')?.addEventListener('click', () => _exportAdminUsers('csv'));
+  document.getElementById('btn-exp-users-json')?.addEventListener('click', () => _exportAdminUsers('json'));
+  document.getElementById('btn-exp-system-json')?.addEventListener('click', () => _exportFullSystem('json'));
+  document.getElementById('btn-exp-system-csv')?.addEventListener('click', () => _exportFullSystem('csv'));
 
   // Admin Requests & Users controls
   document.getElementById('btn-refresh-requests')?.addEventListener('click', _loadAdminRequests);
@@ -1482,18 +1992,8 @@ function _onStateChange(st) {
 function _handleNewPacket(data) {
   sensorData = data;
   _updateUI(data, true);
-  _mirrorTelemetryToActiveUser(data);
-}
-
-function _mirrorTelemetryToActiveUser(packet) {
-  const session = auth.getSession();
-  if (!session?.username) return;
-  const now = Date.now();
-  if (now - _lastUserLogWriteMs < 4000) return;
-  _lastUserLogWriteMs = now;
-  fbService.appendUserTelemetryLog(session.username, packet).catch((err) => {
-    console.debug('[UserLog] Mirror skipped:', err?.message || err);
-  });
+  _renderOverviewWeatherStrip();
+  _renderWeatherThermalComparison();
 }
 
 function _handleHistoryRecord(packet) {
@@ -1572,29 +2072,26 @@ function _resolveWindowBounds(winName, hourInputVal = '') {
   }
 }
 
-// ---- Analytics Logic ----
+// ---- Analytics Logic (Shared Hardware Data + Big Calendar) ----
+function _todayYmd() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 async function _refreshAnalytics() {
-  const select = document.getElementById('analytics-user-select');
-  const scope = select?.value || '__global__';
-  const winSel = document.getElementById('analytics-window-select')?.value || _analyticsWindow || 'all';
+  const winSel = document.getElementById('analytics-window-select')?.value || _analyticsWindow || 'month';
   _analyticsWindow = winSel;
   let records = [];
 
   try {
     const bounds = _resolveWindowBounds(winSel);
-    if (scope === '__global__') {
-      if (winSel !== 'all' && fbService.isFirebaseReady()) {
-        records = await fbService.fetchRangeHistory({ startTs: bounds.startTs, endTs: bounds.endTs, limit: 5000 });
-        if (records.length === 0 && _historyMap.size > 0) {
-          records = Array.from(_historyMap.values()).filter((r) => r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs);
-        }
-      } else if (_historyMap.size > 0) {
-        records = Array.from(_historyMap.values());
-      } else {
-        records = await fbService.fetchHistoryPage({ limit: 150 }).catch(() => []);
-      }
-    } else {
-      records = await fbService.fetchUserTelemetryLogs(scope, 1000);
+    if (fbService.isFirebaseReady()) {
+      records = winSel !== 'all'
+        ? await fbService.fetchRangeHistory({ startTs: bounds.startTs, endTs: bounds.endTs, limit: 6000 })
+        : await fbService.fetchHistoryPage({ limit: 500 });
+    }
+    if (records.length === 0 && _historyMap.size > 0) {
+      records = Array.from(_historyMap.values());
       if (winSel !== 'all') {
         records = records.filter((r) => r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs);
       }
@@ -1603,6 +2100,7 @@ async function _refreshAnalytics() {
     showToast(`Analytics error: ${fbService.formatFirebaseError(err)}`, 'error');
   }
 
+  _analyticsRecordsCache = records;
   const stats = computeAnalytics(records, drumHeight);
   const elTotal = document.getElementById('an-total');
   const elMeth = document.getElementById('an-methane');
@@ -1620,6 +2118,9 @@ async function _refreshAnalytics() {
     stats
   );
 
+  _renderAnalyticsWeatherContext();
+  _renderAnalyticsCalendar();
+
   const headRow = document.getElementById('analytics-table-head-row');
   const tbody = document.getElementById('analytics-day-tbody');
   if (headRow) {
@@ -1635,18 +2136,18 @@ async function _refreshAnalytics() {
       } else {
         tbody.innerHTML = hRows.map((row) => `
           <tr>
-            <td class="mono">${_escapeHtml(row.hour)}</td>
+            <td class="mono">${_escapeHtml(row.hourKey || row.hour)}</td>
             <td>${row.count}</td>
             <td>${row.avgMethane} ADC</td>
             <td>${row.avgSlurry}%</td>
             <td>${row.avgPressure} hPa</td>
             <td>${row.avgTemp} °C</td>
-            <td>${row.peakMethane} ADC</td>
+            <td>${row.peakMethane ?? row.avgMethane} ADC</td>
           </tr>
         `).join('');
       }
     } else if (stats.daySlotRows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" class="history-empty">No recorded readings yet for this selection. Connect ESP32 to start recording.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="history-empty">No recorded readings yet. Connect ESP32 to start recording.</td></tr>`;
     } else {
       tbody.innerHTML = stats.daySlotRows.map((row) => `
         <tr>
@@ -1661,6 +2162,812 @@ async function _refreshAnalytics() {
       `).join('');
     }
   }
+}
+
+function _shiftAnalyticsCalMonth(delta) {
+  _analyticsCalDate = new Date(_analyticsCalDate.getFullYear(), _analyticsCalDate.getMonth() + delta, 1);
+  _renderAnalyticsCalendar(true);
+}
+
+async function _selectAnalyticsDay(dateKey) {
+  _analyticsSelectedDay = dateKey;
+  // Fetch exact date from permanent archive if cache does not already include it
+  const cachedByDay = summarizeRecordsByDate(_analyticsRecordsCache, drumHeight);
+  if (!cachedByDay.has(dateKey) && fbService.isFirebaseReady()) {
+    try {
+      const startTs = new Date(`${dateKey}T00:00:00`).getTime();
+      const endTs = new Date(`${dateKey}T23:59:59.999`).getTime();
+      const dayRecords = await fbService.fetchRangeHistory({ startTs, endTs, limit: 2000 });
+      if (dayRecords.length > 0) {
+        const merged = new Map(_analyticsRecordsCache.map((r) => [r.timestamp, r]));
+        dayRecords.forEach((r) => merged.set(r.timestamp, r));
+        _analyticsRecordsCache = Array.from(merged.values());
+      }
+    } catch (_) {}
+  }
+  _renderAnalyticsCalendar(false);
+}
+
+function _renderAnalyticsCalendar(animateGrid = false) {
+  const grid = document.getElementById('an-calendar-grid');
+  const titleEl = document.getElementById('an-cal-title');
+  const inspector = document.getElementById('an-day-inspector');
+  if (!grid || !titleEl || !inspector) return;
+
+  const year = _analyticsCalDate.getFullYear();
+  const month = _analyticsCalDate.getMonth();
+  titleEl.textContent = new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+
+  const byDay = summarizeRecordsByDate(_analyticsRecordsCache, drumHeight);
+  const cells = buildMonthCalendarMatrix(year, month);
+  const todayKey = _todayYmd();
+  if (!_analyticsSelectedDay) {
+    _analyticsSelectedDay = byDay.has(todayKey) ? todayKey : (Array.from(byDay.keys()).sort().pop() || todayKey);
+  }
+
+  if (animateGrid) {
+    grid.classList.remove('cal-animate-in');
+    void grid.offsetWidth;
+    grid.classList.add('cal-animate-in');
+  }
+
+  grid.innerHTML = cells.map((c) => {
+    const info = byDay.get(c.dateKey);
+    const isSel = c.dateKey === _analyticsSelectedDay;
+    const isToday = c.dateKey === todayKey;
+    const hasData = Boolean(info);
+    const heatCls = hasData ? (info.avgMethane >= 1500 ? 'heat-high' : 'heat-ok') : '';
+    return `
+      <button type="button"
+        class="cal-cell ${c.isCurrentMonth ? '' : 'cal-cell--muted'} ${hasData ? 'has-data' : ''} ${heatCls} ${isSel ? 'selected' : ''} ${isToday ? 'today' : ''}"
+        data-cal-date="${c.dateKey}">
+        <div class="cal-cell__top">
+          <span class="cal-cell__num">${c.dayNum}</span>
+          ${info?.emergencyCount ? `<span class="cal-cell__em" title="${info.emergencyCount} emergency spike(s)">!</span>` : ''}
+        </div>
+        ${hasData
+          ? `<div class="cal-cell__meta"><span>${info.count} pts</span><strong>${info.avgMethane}</strong></div>`
+          : `<div class="cal-cell__empty">—</div>`}
+      </button>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('.cal-cell[data-cal-date]').forEach((btn) => {
+    btn.addEventListener('click', () => _selectAnalyticsDay(btn.dataset.calDate));
+  });
+
+  // Render Day Inspector side/below panel
+  const sel = byDay.get(_analyticsSelectedDay);
+  if (!sel) {
+    inspector.innerHTML = `
+      <div class="cal-inspector__card day-detail-pop">
+        <div class="cal-inspector__header">
+          <strong>${_escapeHtml(_analyticsSelectedDay)}</strong>
+          <span class="role-pill user">NO READINGS</span>
+        </div>
+        <p class="cal-inspector__note">No ESP32 readings recorded on this date yet. Keep ESP32 online to log permanently to Firebase.</p>
+      </div>
+    `;
+    return;
+  }
+
+  inspector.innerHTML = `
+    <div class="cal-inspector__card day-detail-pop">
+      <div class="cal-inspector__header">
+        <div>
+          <strong>${_escapeHtml(sel.dateKey)}</strong>
+          <div class="panel-caption">${sel.count} readings (${sel.sampleRows} stored rows)</div>
+        </div>
+        <span class="role-pill admin">${sel.emergencyCount > 0 ? `${sel.emergencyCount} ALERT` : 'RECORDED'}</span>
+      </div>
+      <div class="cal-inspector__kpis">
+        <div><span>Avg Methane</span><strong>${sel.avgMethane} ADC</strong></div>
+        <div><span>Peak Methane</span><strong>${sel.peakMethane} ADC</strong></div>
+        <div><span>Avg Slurry %</span><strong>${sel.avgSlurry}%</strong></div>
+        <div><span>Slurry Temp</span><strong>${sel.avgSlurryTemp} °C</strong></div>
+        <div><span>DHT11 Temp</span><strong>${sel.avgOutsideTemp} °C</strong></div>
+        <div><span>Pressure</span><strong>${sel.avgPressure} hPa</strong></div>
+      </div>
+      <div class="cal-inspector__sub">Latest Readings on ${_escapeHtml(sel.dateKey)}</div>
+      <div class="cal-inspector__list">
+        ${sel.records.slice(0, 8).map((r) => `
+          <div class="cal-inspector__row">
+            <span class="mono">${formatTime(new Date(r.timestamp))}</span>
+            <span>${Math.round(r.methane)} ADC</span>
+            <span>${fmt(r.slurryTemp)}°C</span>
+            <span>${fmt(calcFillPercent(r.distance, drumHeight))}%</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+// ---- Weather, Geolocation & Animated Climate Calendar ----
+async function _initWeatherModule() {
+  await _refreshLocationAndWeather({ preferCached: true, forceGpsPrompt: false });
+}
+
+async function _refreshLocationAndWeather({ preferCached = false, forceGpsPrompt = false } = {}) {
+  _weatherLoading = true;
+  _weatherError = '';
+  _renderOverviewWeatherStrip();
+  try {
+    _weatherLoc = await detectDeviceLocation({ preferCached, forceGpsPrompt });
+    _weatherBundle = await fetchWeatherBundle(_weatherLoc.lat, _weatherLoc.lon, _weatherMonths);
+    if (_weatherBundle?.current?.todayKey) {
+      const tk = _weatherBundle.current.todayKey;
+      const [y, m] = tk.split('-').map(Number);
+      _weatherCalDate = new Date(y, m - 1, 1);
+      _weatherSelectedDay = tk;
+    }
+  } catch (err) {
+    _weatherError = err?.message || 'Unable to fetch weather/location data.';
+  } finally {
+    _weatherLoading = false;
+    _renderOverviewWeatherStrip();
+    _renderAnalyticsWeatherContext();
+    _renderWeatherSection();
+  }
+}
+
+async function _reloadWeatherBundleOnly() {
+  if (!_weatherLoc) {
+    return _refreshLocationAndWeather({ preferCached: true });
+  }
+  _weatherLoading = true;
+  try {
+    _weatherBundle = await fetchWeatherBundle(_weatherLoc.lat, _weatherLoc.lon, _weatherMonths);
+  } catch (err) {
+    showToast(`Weather refresh failed: ${err.message}`, 'error');
+  } finally {
+    _weatherLoading = false;
+    _renderAnalyticsWeatherContext();
+    _renderWeatherSection();
+  }
+}
+
+async function _handleManualCitySearch() {
+  const input = document.getElementById('wx-city-input');
+  const q = input?.value?.trim();
+  if (!q) return;
+  try {
+    _weatherLoc = await searchCityLocation(q);
+    _weatherBundle = await fetchWeatherBundle(_weatherLoc.lat, _weatherLoc.lon, _weatherMonths);
+    if (_weatherBundle?.current?.todayKey) {
+      const tk = _weatherBundle.current.todayKey;
+      const [y, m] = tk.split('-').map(Number);
+      _weatherCalDate = new Date(y, m - 1, 1);
+      _weatherSelectedDay = tk;
+    }
+    showToast(`Weather location set to ${_weatherLoc.label}`, 'success');
+    _renderOverviewWeatherStrip();
+    _renderAnalyticsWeatherContext();
+    _renderWeatherSection();
+  } catch (err) {
+    showToast(err.message || 'City search failed.', 'error');
+  }
+}
+
+function _renderOverviewWeatherStrip() {
+  const cityEl = document.getElementById('ov-wx-city');
+  const srcEl = document.getElementById('ov-wx-source');
+  const sumEl = document.getElementById('ov-wx-summary');
+  const tempEl = document.getElementById('ov-wx-temp');
+  const diffEl = document.getElementById('ov-wx-slurry-diff');
+  if (!cityEl) return;
+
+  if (_weatherLoading && !_weatherBundle) {
+    cityEl.textContent = 'Detecting location & local climate…';
+    return;
+  }
+  if (_weatherError && !_weatherLoc) {
+    cityEl.textContent = 'Location permission needed';
+    if (sumEl) sumEl.textContent = _weatherError;
+    return;
+  }
+
+  const loc = _weatherLoc;
+  const cur = _weatherBundle?.current;
+  const cmp = compareThermalSensors({ localWeather: cur, sensorData });
+
+  if (loc) {
+    cityEl.textContent = loc.label;
+    if (srcEl) {
+      srcEl.textContent = loc.source === 'gps' ? 'EXACT GPS' : (loc.source === 'manual' ? 'MANUAL CITY' : 'IP LOCATION');
+    }
+  }
+  if (cur && cur.tempC !== null) {
+    if (tempEl) tempEl.textContent = `${cur.tempC}°C · ${cur.humidity ?? '--'}%`;
+    if (sumEl) sumEl.textContent = `${cur.condition} • 6M Avg: ${_weatherBundle?.profile?.avgTemp6M ?? '--'}°C (${_weatherBundle?.profile?.verdict || ''})`;
+  }
+  if (diffEl) {
+    if (cmp.slurryVsWeatherDiff !== null) {
+      diffEl.textContent = `${cmp.slurryVsWeatherDiff > 0 ? '+' : ''}${cmp.slurryVsWeatherDiff}°C (${cmp.slurryT}°C core)`;
+    } else if (cmp.dhtVsWeatherTempDiff !== null) {
+      diffEl.textContent = `DHT11 Δ ${cmp.dhtVsWeatherTempDiff > 0 ? '+' : ''}${cmp.dhtVsWeatherTempDiff}°C`;
+    } else {
+      diffEl.textContent = 'Connect ESP32';
+    }
+  }
+}
+
+function _renderAnalyticsWeatherContext() {
+  const locEl = document.getElementById('an-wx-loc');
+  const m1El = document.getElementById('an-wx-1m');
+  const m6El = document.getElementById('an-wx-6m');
+  const vEl = document.getElementById('an-wx-verdict');
+  if (!locEl) return;
+
+  if (!_weatherLoc || !_weatherBundle) {
+    locEl.textContent = _weatherError || 'Detecting location…';
+    return;
+  }
+  locEl.textContent = _weatherLoc.label;
+  const m1 = _weatherBundle.monthlySummary;
+  const m6 = _weatherBundle.sixMonthSummary;
+  if (m1El) m1El.textContent = m1?.avgTemp !== null ? `${m1.avgTemp}°C • ${m1.avgHumidity ?? '--'}% RH` : '—';
+  if (m6El) m6El.textContent = m6?.avgTemp !== null ? `${m6.avgTemp}°C • ${m6.totalPrecipMm ?? 0} mm rain` : '—';
+  if (vEl) vEl.textContent = `${_weatherBundle.profile?.efficiencyScore ?? '--'}% (${_weatherBundle.profile?.verdict || '—'})`;
+}
+
+function _renderWeatherThermalComparison() {
+  const cur = _weatherBundle?.current || null;
+  const cmp = compareThermalSensors({ localWeather: cur, sensorData });
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt('wx-local-temp', cmp.localT !== null ? `${cmp.localT} °C` : '-- °C');
+  setTxt('wx-local-hum', cmp.localH !== null ? `${cmp.localH}%` : '--%');
+  setTxt('wx-local-cond', cur?.condition || '—');
+  setTxt('wx-local-coords', _weatherLoc ? `Lat: ${_weatherLoc.lat}, Lon: ${_weatherLoc.lon} (${_weatherLoc.source.toUpperCase()})` : 'Lat: —, Lon: —');
+
+  setTxt('wx-dht-temp', cmp.dhtT !== null ? `${cmp.dhtT} °C` : '-- °C');
+  setTxt('wx-dht-hum', cmp.dhtH !== null ? `${cmp.dhtH}%` : '--%');
+  setTxt('wx-diff-dht-wx', cmp.dhtVsWeatherTempDiff !== null
+    ? `${cmp.dhtVsWeatherTempDiff > 0 ? '+' : ''}${cmp.dhtVsWeatherTempDiff}°C${cmp.dhtVsWeatherHumDiff !== null ? ` / ${cmp.dhtVsWeatherHumDiff > 0 ? '+' : ''}${cmp.dhtVsWeatherHumDiff}% RH` : ''}`
+    : 'Awaiting ESP32');
+
+  setTxt('wx-slurry-temp', cmp.slurryT !== null ? `${cmp.slurryT} °C` : '-- °C');
+  setTxt('wx-diff-slurry-dht', cmp.slurryVsDhtDiff !== null ? `${cmp.slurryVsDhtDiff > 0 ? '+' : ''}${cmp.slurryVsDhtDiff}°C` : '—');
+  setTxt('wx-diff-slurry-wx', cmp.slurryVsWeatherDiff !== null ? `${cmp.slurryVsWeatherDiff > 0 ? '+' : ''}${cmp.slurryVsWeatherDiff}°C` : '—');
+
+  const stBadge = document.getElementById('wx-compare-status');
+  if (stBadge) {
+    stBadge.textContent = cmp.statusLabel;
+    stBadge.className = `sensor-card__status-badge ${cmp.statusCls}`;
+  }
+  const recList = document.getElementById('wx-recommendations-list');
+  if (recList) {
+    recList.innerHTML = cmp.recommendations.length
+      ? cmp.recommendations.map((t) => `<li>${_escapeHtml(t)}</li>`).join('')
+      : `<li>Connect ESP32 sensors to compare DHT11 &amp; DS18B20 against local weather thresholds.</li>`;
+  }
+}
+
+function _renderWeatherMap() {
+  const wrap = document.getElementById('wx-map-frame-wrap');
+  const labelEl = document.getElementById('wx-map-label');
+  const extLink = document.getElementById('wx-map-ext-link');
+  if (!wrap) return;
+
+  if (!_weatherLoc || !Number.isFinite(_weatherLoc.lat) || !Number.isFinite(_weatherLoc.lon)) {
+    wrap.innerHTML = `<div class="wx-map-placeholder">Detect GPS or enter a city above to render the exact Satellite &amp; Road map view.</div>`;
+    return;
+  }
+
+  const { lat, lon, label, accuracyM, source } = _weatherLoc;
+  if (labelEl) {
+    const accTxt = accuracyM ? ` (±${accuracyM}m)` : '';
+    labelEl.textContent = `${label} — ${lat}, ${lon}${accTxt} [${source.toUpperCase()}]`;
+  }
+  if (extLink) {
+    extLink.href = `https://www.google.com/maps/@${lat},${lon},17z/data=!3m1!1e3`;
+  }
+
+  const srcUrl = `https://maps.google.com/maps?q=${encodeURIComponent(`${lat},${lon}`)}&t=${encodeURIComponent(_weatherMapType)}&z=16&ie=UTF8&iwloc=&output=embed`;
+  const existing = wrap.querySelector('iframe');
+  if (existing && existing.getAttribute('src') === srcUrl) return;
+
+  wrap.innerHTML = `<iframe class="wx-map-iframe" title="GOBARdhan Digester Site Satellite Map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="${srcUrl}"></iframe>`;
+}
+
+function _renderWeatherSection() {
+  _renderWeatherThermalComparison();
+  _renderWeatherMap();
+
+  const capEl = document.getElementById('wx-location-caption');
+  if (capEl && _weatherLoc) {
+    capEl.textContent = `${_weatherLoc.label} (${_weatherLoc.lat}, ${_weatherLoc.lon}) • Source: ${_weatherLoc.source.toUpperCase()} • Showing past ${_weatherMonths} month(s)`;
+  } else if (capEl && _weatherError) {
+    capEl.textContent = _weatherError;
+  }
+
+  const prof = _weatherBundle?.profile;
+  if (prof) {
+    const vBadge = document.getElementById('wx-verdict-badge');
+    if (vBadge) {
+      vBadge.textContent = `${prof.efficiencyScore}% SUITABILITY`;
+      vBadge.className = `sensor-card__status-badge ${prof.verdictLevel}`;
+    }
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('wx-profile-zone', prof.climateZone);
+    setTxt('wx-profile-soil', prof.soilThermalType);
+    setTxt('wx-profile-6m', `${prof.avgTemp6M ?? '--'}°C avg • ${prof.avgHumidity6M ?? '--'}% RH • ${prof.totalPrecip6M ?? 0} mm rain${prof.avgSoilTemp6M !== null ? ` • Soil ${prof.avgSoilTemp6M}°C` : ''}`);
+    setTxt('wx-profile-score', `${prof.efficiencyScore}/100`);
+    setTxt('wx-conclusion-verdict', prof.verdict);
+    const stepsEl = document.getElementById('wx-conclusion-steps');
+    if (stepsEl) {
+      stepsEl.innerHTML = prof.actionSteps.map((s) => `<li>${_escapeHtml(s)}</li>`).join('');
+    }
+  }
+
+  // Weekly Climate Table
+  const wBody = document.getElementById('wx-weekly-tbody');
+  if (wBody && _weatherBundle?.weekly) {
+    const weeks = _weatherBundle.weekly;
+    if (weeks.length === 0) {
+      wBody.innerHTML = `<tr><td colspan="7" class="history-empty">No weekly weather data loaded.</td></tr>`;
+    } else {
+      wBody.innerHTML = weeks.map((w) => `
+        <tr>
+          <td class="mono">${_escapeHtml(w.weekLabel)}</td>
+          <td><strong>${w.avgTemp} °C</strong></td>
+          <td class="mono">${w.minTemp}° / ${w.maxTemp}°</td>
+          <td>${w.avgHumidity !== null ? `${w.avgHumidity}%` : '—'}</td>
+          <td>${w.totalPrecipMm} mm</td>
+          <td>${w.avgSoilTemp !== null ? `${w.avgSoilTemp} °C` : '—'}</td>
+          <td><span class="sensor-card__status-badge ${w.ratingCls}">${_escapeHtml(w.rating)}</span></td>
+        </tr>
+      `).join('');
+    }
+  }
+
+  _renderWeatherCalendar(true);
+}
+
+function _shiftWeatherCalMonth(delta) {
+  _weatherCalDate = new Date(_weatherCalDate.getFullYear(), _weatherCalDate.getMonth() + delta, 1);
+  _renderWeatherCalendar(true);
+}
+
+function _renderWeatherCalendar(animateGrid = false) {
+  const grid = document.getElementById('wx-calendar-grid');
+  const titleEl = document.getElementById('wx-cal-title');
+  const inspector = document.getElementById('wx-day-inspector');
+  if (!grid || !titleEl || !inspector) return;
+
+  const year = _weatherCalDate.getFullYear();
+  const month = _weatherCalDate.getMonth();
+  titleEl.textContent = new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+
+  const wxByDate = new Map((_weatherBundle?.daily || []).map((d) => [d.date, d]));
+  const hwSource = _analyticsRecordsCache.length ? _analyticsRecordsCache : Array.from(_historyMap.values());
+  const hwByDate = summarizeRecordsByDate(hwSource, drumHeight);
+
+  if (animateGrid) {
+    grid.classList.remove('cal-animate-in');
+    void grid.offsetWidth;
+    grid.classList.add('cal-animate-in');
+  }
+
+  const cells = buildMonthCalendarMatrix(year, month);
+  grid.innerHTML = cells.map((c) => {
+    const w = wxByDate.get(c.dateKey);
+    const hw = hwByDate.get(c.dateKey);
+    const isSel = c.dateKey === _weatherSelectedDay;
+    const warmCls = w ? (w.tempMean >= 30 ? 'wx-warm' : (w.tempMean < 21 ? 'wx-cool' : 'wx-mild')) : '';
+    return `
+      <button type="button"
+        class="cal-cell wx-cal-cell ${c.isCurrentMonth ? '' : 'cal-cell--muted'} ${w ? 'has-data' : ''} ${warmCls} ${isSel ? 'selected' : ''}"
+        data-wx-date="${c.dateKey}">
+        <div class="cal-cell__top">
+          <span class="cal-cell__num">${c.dayNum}</span>
+          ${hw ? `<span class="cal-cell__hw-dot" title="ESP32 readings recorded on this date"></span>` : ''}
+        </div>
+        ${w
+          ? `<div class="cal-cell__meta"><span>${w.tempMin}°/${w.tempMax}°</span><strong>${w.tempMean}°C</strong></div>`
+          : `<div class="cal-cell__empty">—</div>`}
+      </button>
+    `;
+  }).join('');
+
+  grid.querySelectorAll('.cal-cell[data-wx-date]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      _weatherSelectedDay = btn.dataset.wxDate;
+      _renderWeatherCalendar(false);
+    });
+  });
+
+  const wSel = wxByDate.get(_weatherSelectedDay);
+  const hwSel = hwByDate.get(_weatherSelectedDay);
+  if (!wSel) {
+    inspector.innerHTML = `
+      <div class="cal-inspector__card day-detail-pop">
+        <div class="cal-inspector__header">
+          <strong>${_escapeHtml(_weatherSelectedDay || 'Select a Day')}</strong>
+          <span class="role-pill user">OUT OF WINDOW</span>
+        </div>
+        <p class="cal-inspector__note">This calendar date is outside the loaded ${_weatherMonths}-month historical weather window. Switch to Past 6 Months or navigate months to inspect loaded dates.</p>
+      </div>
+    `;
+    return;
+  }
+
+  const cmpDelta = (hwSel && wSel) ? +(hwSel.avgOutsideTemp - wSel.tempMean).toFixed(1) : null;
+  const slurrySuitability = wSel.tempMean >= 27 ? 'Optimal Ambient Warmth' : (wSel.tempMean >= 21 ? 'Moderate — Night Insulation Advised' : 'Cold Day — Slurry Heating/Insulation Needed');
+
+  inspector.innerHTML = `
+    <div class="cal-inspector__card day-detail-pop">
+      <div class="cal-inspector__header">
+        <div>
+          <strong>${_escapeHtml(wSel.date)}</strong>
+          <div class="panel-caption">${_escapeHtml(wSel.condition)} • ${_escapeHtml(slurrySuitability)}</div>
+        </div>
+        <span class="role-pill admin">${wSel.tempMean} °C AVG</span>
+      </div>
+      <div class="cal-inspector__kpis">
+        <div><span>Min / Max Temp</span><strong>${wSel.tempMin}° / ${wSel.tempMax}°C</strong></div>
+        <div><span>Humidity</span><strong>${wSel.humidity !== null ? `${wSel.humidity}%` : '—'}</strong></div>
+        <div><span>Rainfall</span><strong>${wSel.precipMm} mm</strong></div>
+        <div><span>Soil Temp (0-7cm)</span><strong>${wSel.soilTempC !== null ? `${wSel.soilTempC} °C` : 'Est. ~' + wSel.tempMean + '°C'}</strong></div>
+      </div>
+      ${hwSel ? `
+        <div class="cal-inspector__sub">ESP32 Readings Recorded This Day (${hwSel.count} pts)</div>
+        <div class="cal-inspector__kpis">
+          <div><span>DS18B20 Slurry Avg</span><strong>${hwSel.avgSlurryTemp} °C</strong></div>
+          <div><span>DHT11 Outside Avg</span><strong>${hwSel.avgOutsideTemp} °C</strong></div>
+          <div><span>DHT11 vs Weather Δ</span><strong>${cmpDelta !== null ? `${cmpDelta > 0 ? '+' : ''}${cmpDelta}°C` : '—'}</strong></div>
+          <div><span>Avg Methane</span><strong>${hwSel.avgMethane} ADC</strong></div>
+        </div>
+      ` : `<div class="cal-inspector__note" style="margin-top:10px;">No ESP32 telemetry recorded in archive on this date — weather suitability analysis shown above.</div>`}
+    </div>
+  `;
+}
+
+// ---- Export Center Logic ----
+function _initExportSectionDefaults() {
+  const fromEl = document.getElementById('exp-date-from');
+  const toEl = document.getElementById('exp-date-to');
+  if (toEl && !toEl.value) {
+    toEl.value = _todayYmd();
+  }
+  if (fromEl && !fromEl.value) {
+    const d = new Date();
+    d.setDate(d.getDate() - 7);
+    fromEl.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  const wxMeta = document.getElementById('exp-wx-meta');
+  if (wxMeta) {
+    if (_weatherLoc && _weatherBundle?.daily?.length) {
+      wxMeta.textContent = `${_weatherLoc.label} • ${_weatherBundle.daily.length} day(s) cached`;
+    } else {
+      wxMeta.textContent = 'Will auto-detect location & weather if not loaded yet';
+    }
+  }
+  const uMeta = document.getElementById('exp-admin-users-meta');
+  if (uMeta && _cachedUsers.length > 0) {
+    uMeta.textContent = `${_cachedUsers.length} registered user(s), ${_cachedRequests.length} pending request(s)`;
+  }
+}
+
+async function _loadTelemetryForExportScope(scope = 'all', customBounds = null) {
+  let records = [];
+  if (customBounds) {
+    if (fbService.isFirebaseReady()) {
+      records = await fbService.fetchRangeHistory({
+        startTs: customBounds.startTs,
+        endTs: customBounds.endTs,
+        limit: 10000,
+      });
+    } else {
+      records = Array.from(_historyMap.values()).filter(
+        (r) => r.timestamp >= customBounds.startTs && r.timestamp <= customBounds.endTs
+      );
+    }
+  } else if (scope === 'all') {
+    if (fbService.isFirebaseReady()) {
+      records = await fbService.fetchAllPermanentHistory();
+    } else {
+      records = Array.from(_historyMap.values());
+    }
+  } else {
+    const bounds = _resolveWindowBounds(scope);
+    if (fbService.isFirebaseReady()) {
+      records = await fbService.fetchRangeHistory({ startTs: bounds.startTs, endTs: bounds.endTs, limit: 10000 });
+    } else {
+      records = Array.from(_historyMap.values()).filter(
+        (r) => r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs
+      );
+    }
+  }
+
+  // Merge any in-memory serial/live readings not yet persisted
+  if (_historyMap.size > 0 && !customBounds) {
+    const byTs = new Map(records.map((r) => [r.timestamp, r]));
+    const bounds = scope === 'all' ? null : _resolveWindowBounds(scope);
+    for (const r of _historyMap.values()) {
+      if (!bounds || (r.timestamp >= bounds.startTs && r.timestamp <= bounds.endTs)) {
+        if (!byTs.has(r.timestamp)) byTs.set(r.timestamp, r);
+      }
+    }
+    records = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+  }
+  return records;
+}
+
+async function _withExportBtnBusy(btnId, fn) {
+  const btn = document.getElementById(btnId);
+  if (btn) btn.disabled = true;
+  try {
+    await fn();
+  } catch (err) {
+    showToast(`Export error: ${err?.message || err}`, 'error', 4500);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function _exportAllSensors(format) {
+  const btnId = format === 'json' ? 'btn-exp-all-json' : 'btn-exp-all-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    const scope = document.getElementById('exp-all-scope')?.value || 'all';
+    const records = await _loadTelemetryForExportScope(scope);
+    if (!records.length) {
+      showToast('No sensor readings available in that range.', 'warning');
+      return;
+    }
+    const stamp = _todayYmd();
+    if (format === 'json') {
+      downloadBlobFile(
+        JSON.stringify({ exportedAt: new Date().toISOString(), scope, totalRows: records.length, records }, null, 2),
+        `gobardhan_sensors_${scope}_${stamp}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      const { headers, rows } = buildAllSensorTable(records, drumHeight);
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_sensors_${scope}_${stamp}.csv`);
+    }
+    showToast(`Exported ${records.length} sensor reading(s) (${format.toUpperCase()}).`, 'success');
+  });
+}
+
+async function _exportSingleSensor(format) {
+  const btnId = format === 'json' ? 'btn-exp-single-json' : 'btn-exp-single-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    const sensorKey = document.getElementById('exp-single-sensor')?.value || 'methane';
+    const scope = document.getElementById('exp-single-scope')?.value || 'all';
+    const records = await _loadTelemetryForExportScope(scope);
+    if (!records.length) {
+      showToast('No readings found for that sensor/range.', 'warning');
+      return;
+    }
+    const { title, headers, rows } = buildSingleSensorTable(records, sensorKey, drumHeight);
+    const stamp = _todayYmd();
+    if (format === 'json') {
+      const objects = rows.map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i]])));
+      downloadBlobFile(
+        JSON.stringify({ exportedAt: new Date().toISOString(), sensor: title, totalRows: rows.length, readings: objects }, null, 2),
+        `gobardhan_${sensorKey}_${scope}_${stamp}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_${sensorKey}_${scope}_${stamp}.csv`);
+    }
+    showToast(`Downloaded ${title} (${rows.length} rows).`, 'success');
+  });
+}
+
+async function _exportDateRange(format) {
+  const btnId = format === 'json' ? 'btn-exp-range-json' : 'btn-exp-range-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    const fromVal = document.getElementById('exp-date-from')?.value;
+    const toVal = document.getElementById('exp-date-to')?.value;
+    if (!fromVal || !toVal) {
+      showToast('Select both From and To dates.', 'warning');
+      return;
+    }
+    const startTs = new Date(`${fromVal}T00:00:00`).getTime();
+    const endTs = new Date(`${toVal}T23:59:59.999`).getTime();
+    if (endTs < startTs) {
+      showToast('End date must be on or after Start date.', 'error');
+      return;
+    }
+    const records = await _loadTelemetryForExportScope('custom', { startTs, endTs });
+    if (!records.length) {
+      showToast(`No readings found between ${fromVal} and ${toVal}.`, 'warning');
+      return;
+    }
+    if (format === 'json') {
+      downloadBlobFile(
+        JSON.stringify({ exportedAt: new Date().toISOString(), from: fromVal, to: toVal, totalRows: records.length, records }, null, 2),
+        `gobardhan_${fromVal}_to_${toVal}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      const { headers, rows } = buildAllSensorTable(records, drumHeight);
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_${fromVal}_to_${toVal}.csv`);
+    }
+    showToast(`Exported ${records.length} reading(s) from ${fromVal} to ${toVal}.`, 'success');
+  });
+}
+
+async function _exportWeatherData(format) {
+  const btnId = format === 'json' ? 'btn-exp-wx-json' : 'btn-exp-wx-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    if (!_weatherLoc || !_weatherBundle) {
+      await _refreshLocationAndWeather({ preferCached: true, forceGpsPrompt: false });
+    }
+    if (!_weatherBundle) {
+      showToast('Weather data unavailable. Check location access or internet connection.', 'error');
+      return;
+    }
+    const stamp = _todayYmd();
+    if (format === 'json') {
+      downloadBlobFile(
+        JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          location: _weatherLoc,
+          currentWeather: _weatherBundle.current,
+          climateAndSoilConclusion: _weatherBundle.profile,
+          monthlySummary: _weatherBundle.monthlySummary,
+          sixMonthSummary: _weatherBundle.sixMonthSummary,
+          weeklyAverages: _weatherBundle.weekly,
+          dailyHistory: _weatherBundle.daily,
+        }, null, 2),
+        `gobardhan_weather_climate_${stamp}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      const { headers, rows } = buildWeatherHistoryTable(_weatherLoc, _weatherBundle);
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_weather_history_${stamp}.csv`);
+    }
+    showToast('Downloaded location & weather climate dataset.', 'success');
+  });
+}
+
+async function _exportComparisonGas(format) {
+  const btnId = format === 'json' ? 'btn-exp-cmp-json' : 'btn-exp-cmp-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    if (!_weatherLoc || !_weatherBundle) {
+      await _refreshLocationAndWeather({ preferCached: true, forceGpsPrompt: false }).catch(() => {});
+    }
+    const scope = document.getElementById('exp-cmp-scope')?.value || 'all';
+    const records = await _loadTelemetryForExportScope(scope);
+    if (!records.length && sensorData) records.push(sensorData);
+    if (!records.length) {
+      showToast('No sensor readings available for thermal & gas estimate export.', 'warning');
+      return;
+    }
+    const { headers, rows } = buildComparisonAndGasEstimateTable(records, _weatherLoc, _weatherBundle);
+    const stamp = _todayYmd();
+    if (format === 'json') {
+      const objects = rows.map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i]])));
+      downloadBlobFile(
+        JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          location: _weatherLoc,
+          liveComparisonSummary: compareThermalSensors({ localWeather: _weatherBundle?.current, sensorData }),
+          totalRows: objects.length,
+          entries: objects,
+        }, null, 2),
+        `gobardhan_comparison_gas_estimate_${stamp}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_comparison_gas_estimate_${stamp}.csv`);
+    }
+    showToast(`Exported Thermal Comparison & Gas Estimate (${rows.length} rows).`, 'success');
+  });
+}
+
+async function _exportAdminUsers(format) {
+  if (!auth.isAdmin()) {
+    showToast('Admin access required for user directory export.', 'error');
+    return;
+  }
+  const btnId = format === 'json' ? 'btn-exp-users-json' : 'btn-exp-users-csv';
+  await _withExportBtnBusy(btnId, async () => {
+    const [users, requests] = await Promise.all([
+      auth.getAllUsers(),
+      auth.getPendingRequests(),
+    ]);
+    const { headers, rows, safeUsers } = buildUsersTable(users);
+    const stamp = _todayYmd();
+    if (format === 'json') {
+      const safeRequests = requests.map((r) => ({
+        requestId: r.requestId,
+        name: r.name,
+        regNo: r.regNo,
+        username: r.username,
+        email: r.email,
+        requestedAt: r.createdAt ? new Date(r.createdAt).toISOString() : '',
+      }));
+      downloadBlobFile(
+        JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          totalRegisteredUsers: safeUsers.length,
+          totalPendingRequests: safeRequests.length,
+          users: safeUsers,
+          pendingRequests: safeRequests,
+        }, null, 2),
+        `gobardhan_users_directory_${stamp}.json`,
+        'application/json;charset=utf-8'
+      );
+    } else {
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_users_${stamp}.csv`);
+    }
+    showToast(`Exported ${safeUsers.length} registered user(s).`, 'success');
+  });
+}
+
+async function _exportFullSystem(format) {
+  if (!auth.isAdmin()) {
+    showToast('Admin access required for full system backup.', 'error');
+    return;
+  }
+  const btnId = format === 'csv' ? 'btn-exp-system-csv' : 'btn-exp-system-json';
+  await _withExportBtnBusy(btnId, async () => {
+    if (!_weatherLoc || !_weatherBundle) {
+      await _refreshLocationAndWeather({ preferCached: true, forceGpsPrompt: false }).catch(() => {});
+    }
+    const [allReadings, deviceTree, users, requests, storageStats] = await Promise.all([
+      _loadTelemetryForExportScope('all'),
+      fbService.isFirebaseReady() ? fbService.fetchFullDeviceBackup().catch(() => null) : Promise.resolve(null),
+      auth.getAllUsers().catch(() => []),
+      auth.getPendingRequests().catch(() => []),
+      fbService.isFirebaseReady() ? fbService.computeLiveFirebaseStorageStats(_storageQuotaBytes).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const stamp = _todayYmd();
+    if (format === 'csv') {
+      const { headers, rows } = buildComparisonAndGasEstimateTable(allReadings, _weatherLoc, _weatherBundle);
+      downloadBlobFile(rowsToCsv(headers, rows), `gobardhan_master_system_telemetry_${stamp}.csv`);
+      showToast(`Downloaded Master Telemetry CSV (${rows.length} rows).`, 'success');
+      return;
+    }
+
+    const session = auth.getSession();
+    const safeUsers = sanitizeUsersForExport(users);
+    const fullBackup = {
+      system: 'GOBARdhan Smart IoT Monitoring Platform',
+      exportedAt: new Date().toISOString(),
+      exportedBy: session ? { username: session.username, email: session.email, role: session.role } : null,
+      summary: {
+        totalTelemetryRecords: allReadings.length,
+        totalRegisteredUsers: safeUsers.length,
+        pendingSignupRequests: requests.length,
+        weatherHistoryDays: _weatherBundle?.daily?.length || 0,
+        location: _weatherLoc?.label || 'Unavailable',
+      },
+      storageQuotaStats: storageStats,
+      usersDirectory: safeUsers,
+      pendingRequests: requests.map((r) => ({
+        requestId: r.requestId,
+        name: r.name,
+        regNo: r.regNo,
+        username: r.username,
+        email: r.email,
+        requestedAt: r.createdAt ? new Date(r.createdAt).toISOString() : '',
+      })),
+      weatherAndLocation: {
+        location: _weatherLoc,
+        currentWeather: _weatherBundle?.current || null,
+        climateAndSoilConclusion: _weatherBundle?.profile || null,
+        weeklyAverages: _weatherBundle?.weekly || [],
+        dailyHistory: _weatherBundle?.daily || [],
+      },
+      thermalComparisonAndGasEstimate: buildComparisonAndGasEstimateTable(allReadings, _weatherLoc, _weatherBundle),
+      normalizedTelemetryHistory: allReadings,
+      rawFirebaseDeviceBackup: deviceTree,
+    };
+
+    downloadBlobFile(
+      JSON.stringify(fullBackup, null, 2),
+      `gobardhan_FULL_SYSTEM_BACKUP_${stamp}.json`,
+      'application/json;charset=utf-8'
+    );
+    showToast('Downloaded complete GOBARdhan System Backup JSON!', 'success', 4500);
+  });
 }
 
 // ---- Admin: Requests Corner ----
@@ -1736,7 +3043,6 @@ async function _loadAdminUsers() {
 
   try {
     _cachedUsers = await auth.getAllUsers();
-    _syncAnalyticsUserDropdown();
 
     if (_cachedUsers.length === 0) {
       tbody.innerHTML = `<tr><td colspan="6" class="history-empty">No registered users yet.</td></tr>`;
@@ -1784,20 +3090,6 @@ async function _loadAdminUsers() {
     });
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="6" class="history-empty">${_escapeHtml(fbService.formatFirebaseError(err))}</td></tr>`;
-  }
-}
-
-function _syncAnalyticsUserDropdown() {
-  const select = document.getElementById('analytics-user-select');
-  if (!select || !auth.isAdmin()) return;
-  const current = select.value || '__global__';
-  const options = [`<option value="__global__">Global Device (esp32_01)</option>`];
-  for (const u of _cachedUsers) {
-    options.push(`<option value="${_escapeHtml(u.username)}">${_escapeHtml(u.name || u.username)} (@${_escapeHtml(u.username)})</option>`);
-  }
-  select.innerHTML = options.join('');
-  if ([...select.options].some((o) => o.value === current)) {
-    select.value = current;
   }
 }
 
