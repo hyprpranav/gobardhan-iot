@@ -45,8 +45,8 @@
   #include "secrets.h"
 #else
   // Built-in configuration when secrets.h is not in the same sketch folder
-  #define WIFI_SSID                "Gobardhan"
-  #define WIFI_PASSWORD            "12345678"
+  #define WIFI_SSID                "ECE_Network_AP"
+  #define WIFI_PASSWORD            "ECE_Netlab@77"
   #define FIREBASE_API_KEY         "AIzaSyClHJ3cKGN8gbm3_kwCjDMfEQpykn9lhTE"
   #define FIREBASE_DATABASE_URL    "https://gobardhan-iot-default-rtdb.asia-southeast1.firebasedatabase.app"
   #define FIREBASE_DEVICE_EMAIL    "esp32_01@gobardhan.local"
