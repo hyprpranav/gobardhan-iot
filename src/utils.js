@@ -182,3 +182,99 @@ export function debounce(fn, delay) {
 export function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
+
+/**
+ * Uncalibrated Raw 12-bit MQ-4 ADC Display Status (0–4095 scale).
+ * Reflects active organic gas buildup accurately without triggering false
+ * critical alarms when raw ADC climbs into 2500–3600+ prior to ppm calibration.
+ */
+export function methaneAdcDisplay(adc) {
+  const val = Number(adc) || 0;
+  if (val < 800) {
+    return {
+      label: 'BASELINE ADC',
+      cls: 'normal',
+      note: 'Raw uncalibrated ADC baseline (0–4095 scale)',
+    };
+  }
+  if (val < 2200) {
+    return {
+      label: 'ACTIVE GAS (ADC)',
+      cls: 'normal',
+      note: 'Raw uncalibrated ADC — anaerobic gas building up',
+    };
+  }
+  if (val < 3700) {
+    return {
+      label: 'HIGH GAS (RAW ADC)',
+      cls: 'normal',
+      note: 'Uncalibrated MQ-4 raw ADC trend — confirm via drum pressure',
+    };
+  }
+  return {
+    label: 'PEAK RAW ADC',
+    cls: 'warning',
+    note: 'Near 12-bit ADC ceiling (4095) — sensor uncalibrated, check ventilation',
+  };
+}
+
+/**
+ * Compute Inner (Slurry DS18B20) minus Outer (DHT11) Temperature Difference (ΔT).
+ */
+export function tempDiffStatus(slurryTemp, outsideTemp) {
+  const inner = Number(slurryTemp);
+  const outer = Number(outsideTemp);
+  if (!Number.isFinite(inner) || !Number.isFinite(outer)) {
+    return {
+      diff: null,
+      formatted: '--',
+      label: 'AWAITING DATA',
+      cls: 'normal',
+      note: 'Waiting for DS18B20 inner & DHT11 outer probes',
+    };
+  }
+  const diff = +(inner - outer).toFixed(1);
+  const formatted = diff > 0 ? `+${diff.toFixed(1)}` : diff.toFixed(1);
+  if (diff >= 1.0) {
+    return {
+      diff,
+      formatted,
+      label: 'INNER WARMER',
+      cls: 'normal',
+      note: `Inner slurry is ${diff.toFixed(1)}°C warmer than outer ambient`,
+    };
+  }
+  if (diff <= -2.0) {
+    return {
+      diff,
+      formatted,
+      label: 'OUTER WARMER',
+      cls: 'warning',
+      note: `Outer air is ${Math.abs(diff).toFixed(1)}°C warmer than inner slurry`,
+    };
+  }
+  return {
+    diff,
+    formatted,
+    label: 'BALANCED',
+    cls: 'normal',
+    note: 'Inner slurry & outer ambient temperatures are within ±2°C',
+  };
+}
+
+// SHA-256 hex digest of salted secret 4-digit valve passcode (never stored as plaintext)
+const OUTLET_PIN_DIGEST = '60af940cd89ac1e59dffe23d7a30b3c01227d0fe0f3b3889c35ba5d33ad191e3';
+
+/**
+ * Verify the secret 4-digit outlet unlock passcode against salted SHA-256 digest.
+ */
+export async function verifyOutletPin(pin) {
+  const cleaned = String(pin ?? '').trim();
+  if (!/^\d{4}$/.test(cleaned)) return false;
+  const bytes = new TextEncoder().encode(`gobardhan_valve_v1:${cleaned}`);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return hex === OUTLET_PIN_DIGEST;
+}

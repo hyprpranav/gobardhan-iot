@@ -46,8 +46,9 @@ import {
 import masterInoCode from '../esp32/gobardhan_esp32.ino?raw';
 import stepperInoCode from '../esp32/gobardhan_stepper_esp32.ino?raw';
 import {
-  calcFillPercent, methanStatus, pressureStatus, slurryStatus,
-  tempStatus, estimateGasProductionHours, fmt, formatTime, formatDateTime, timeSince,
+  calcFillPercent, methanStatus, methaneAdcDisplay, pressureStatus, slurryStatus,
+  tempStatus, tempDiffStatus, estimateGasProductionHours, verifyOutletPin,
+  fmt, formatTime, formatDateTime, timeSince,
 } from './utils.js';
 import { showToast } from './main.js';
 
@@ -432,13 +433,14 @@ export function renderDashboard(container, onLogout) {
           <div class="sensor-card status-normal" id="card-methane">
             <div class="sensor-card__header">
               <div class="sensor-card__icon">${icons.flame}</div>
-              <span class="sensor-card__status-badge normal" id="methane-badge">LOW</span>
+              <span class="sensor-card__status-badge normal" id="methane-badge">BASELINE ADC</span>
             </div>
-            <div class="sensor-card__title">Methane Level</div>
+            <div class="sensor-card__title">Methane Level (Raw ADC)</div>
             <div>
               <span class="sensor-card__value" id="methane-val">--</span>
               <span class="sensor-card__unit">ADC</span>
             </div>
+            <div class="sensor-card__note" id="methane-adc-note">Uncalibrated MQ-4 raw value (0–4095 scale)</div>
             <div class="sensor-card__source">MQ-4 Gas Sensor (Analog Pin 34)</div>
           </div>
 
@@ -509,6 +511,24 @@ export function renderDashboard(container, onLogout) {
               </div>
             </div>
             <div class="sensor-card__source">DHT11 Temp &amp; Humidity (Pin 19)</div>
+          </div>
+
+          <!-- Temperature Difference Card (Inner DS18B20 vs Outer DHT11) -->
+          <div class="sensor-card status-normal" id="card-temp-diff">
+            <div class="sensor-card__header">
+              <div class="sensor-card__icon">${icons.thermometer}</div>
+              <span class="sensor-card__status-badge normal" id="temp-diff-badge">BALANCED</span>
+            </div>
+            <div class="sensor-card__title">Inner vs Outer Temp Difference</div>
+            <div>
+              <span class="sensor-card__value" id="temp-diff-val">--</span>
+              <span class="sensor-card__unit">°C (ΔT)</span>
+            </div>
+            <div class="temp-diff-breakdown">
+              <span>Inner (DS18B20): <strong id="temp-diff-inner">-- °C</strong></span>
+              <span>Outer (DHT11): <strong id="temp-diff-outer">-- °C</strong></span>
+            </div>
+            <div class="sensor-card__source" id="temp-diff-note">ΔT = Inner Slurry − Outer Ambient</div>
           </div>
 
         </section>
@@ -1349,13 +1369,27 @@ export function renderDashboard(container, onLogout) {
     <!-- Toast container -->
     <div class="toast-container" id="toast-container"></div>
 
-    <!-- Confirmation Modal (for valve) -->
+    <!-- Confirmation Modal (for valve: 4-digit secret PIN + final confirm on Open) -->
     <div class="modal-overlay hidden" id="confirm-modal">
       <div class="modal-card confirm-modal-card">
         <div class="confirm-modal-body">
           <div class="confirm-modal-icon">${icons.alert}</div>
           <div class="confirm-modal-title" id="confirm-title">Are you sure?</div>
           <div class="confirm-modal-desc" id="confirm-desc">This will operate the outlet gate valve.</div>
+          <div class="confirm-pin-group hidden" id="confirm-pin-group">
+            <label class="form-label" for="confirm-pin-input">4-Digit Secret Passcode</label>
+            <input
+              type="password"
+              id="confirm-pin-input"
+              class="form-input confirm-pin-input"
+              inputmode="numeric"
+              pattern="[0-9]{4}"
+              maxlength="4"
+              autocomplete="off"
+              placeholder="••••"
+            />
+            <div class="confirm-pin-error hidden" id="confirm-pin-error">Incorrect 4-digit passcode. Access denied.</div>
+          </div>
           <div class="confirm-modal-actions">
             <button class="btn-cancel" id="confirm-cancel">CANCEL</button>
             <button class="btn-confirm" id="confirm-ok">CONFIRM</button>
@@ -3534,10 +3568,12 @@ function _updateUI(data, pushChart = true) {
   if (fillBar) { fillBar.style.width = `${fill}%`; fillBar.className = `fill-progress__fill ${_fillClass(fill)}`; }
   if (tankFill) { tankFill.style.height = `${fill}%`; tankFill.className = `tank-fill ${_fillClass(fill)}`; }
 
-  const methSt = methanStatus(data.methane);
+  const methSt = methaneAdcDisplay(data.methane);
   _setCardStatus('card-methane', methSt.cls);
   _setBadge('methane-badge', methSt.label, methSt.cls);
   document.getElementById('methane-val').textContent = fmt(data.methane, 0);
+  const methNoteEl = document.getElementById('methane-adc-note');
+  if (methNoteEl) methNoteEl.textContent = methSt.note;
 
   const preSt = pressureStatus(data.pressure);
   _setCardStatus('card-pressure', preSt.cls);
@@ -3565,6 +3601,18 @@ function _updateUI(data, pushChart = true) {
   _setBadge('climate-badge', tempSt.label, tempSt.cls);
   document.getElementById('outside-temp-val').textContent = fmt(data.outsideTemp);
   document.getElementById('humidity-val').textContent = fmt(data.humidity, 0);
+
+  const tdSt = tempDiffStatus(data.slurryTemp, data.outsideTemp);
+  _setCardStatus('card-temp-diff', tdSt.cls);
+  _setBadge('temp-diff-badge', tdSt.label, tdSt.cls);
+  const tdValEl = document.getElementById('temp-diff-val');
+  if (tdValEl) tdValEl.textContent = tdSt.formatted;
+  const tdInEl = document.getElementById('temp-diff-inner');
+  if (tdInEl) tdInEl.textContent = `${fmt(data.slurryTemp)} °C`;
+  const tdOutEl = document.getElementById('temp-diff-outer');
+  if (tdOutEl) tdOutEl.textContent = `${fmt(data.outsideTemp)} °C`;
+  const tdNoteEl = document.getElementById('temp-diff-note');
+  if (tdNoteEl) tdNoteEl.textContent = tdSt.note;
 
   _syncControlState('stirrer', data.stirrer);
   _syncControlState('grinder', data.grinder);
@@ -3690,6 +3738,7 @@ async function _handleGrinder() {
 }
 
 let _pendingValveAction = null;
+let _valveGateStage = 'final';
 
 function _handleOutletRequest() {
   if (!connMgr.isAnyTransportConnected()) {
@@ -3700,17 +3749,76 @@ function _handleOutletRequest() {
   const open = btn?.dataset.open === '1';
 
   const modal = document.getElementById('confirm-modal');
-  document.getElementById('confirm-title').textContent = open ? 'Close Outlet Valve?' : 'Open Outlet Valve?';
-  document.getElementById('confirm-desc').textContent = open
-    ? 'This will close the outlet gate valve (GPIO 23 relay OFF). Slurry flow will stop.'
-    : 'This will open the outlet gate valve (GPIO 23 relay ON). Slurry will flow out.';
-
+  const titleEl = document.getElementById('confirm-title');
+  const descEl = document.getElementById('confirm-desc');
+  const pinGroup = document.getElementById('confirm-pin-group');
+  const pinInput = document.getElementById('confirm-pin-input');
+  const pinErr = document.getElementById('confirm-pin-error');
   const confirmBtn = document.getElementById('confirm-ok');
-  confirmBtn.textContent = open ? 'CONFIRM CLOSE' : 'CONFIRM OPEN';
 
-  _pendingValveAction = open ? 'close' : 'open';
+  if (open) {
+    // Closing remains a fast single confirmation for safety
+    _pendingValveAction = 'close';
+    _valveGateStage = 'final';
+    if (pinGroup) pinGroup.classList.add('hidden');
+    if (pinErr) pinErr.classList.add('hidden');
+    if (titleEl) titleEl.textContent = 'Close Outlet Valve?';
+    if (descEl) descEl.textContent = 'This will close the outlet gate valve (GPIO 23 relay OFF). Slurry flow will stop.';
+    if (confirmBtn) confirmBtn.textContent = 'CONFIRM CLOSE';
+    modal?.classList.remove('hidden');
+    confirmBtn.onclick = _doValveAction;
+    return;
+  }
+
+  // Opening requires 3-step verification: Click -> 4-Digit Passcode -> Final Confirm
+  _pendingValveAction = 'open';
+  _valveGateStage = 'pin';
+  if (pinGroup) pinGroup.classList.remove('hidden');
+  if (pinErr) pinErr.classList.add('hidden');
+  if (pinInput) pinInput.value = '';
+  if (titleEl) titleEl.textContent = 'Security Check (Step 1/2) — Enter Passcode';
+  if (descEl) descEl.textContent = 'Enter the secret 4-digit passcode to unlock the gas/slurry outlet valve.';
+  if (confirmBtn) confirmBtn.textContent = 'VERIFY PASSCODE';
+
   modal?.classList.remove('hidden');
-  confirmBtn.onclick = _doValveAction;
+  setTimeout(() => pinInput?.focus(), 40);
+
+  if (pinInput) {
+    pinInput.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        confirmBtn?.click();
+      }
+    };
+  }
+
+  confirmBtn.onclick = async () => {
+    if (_valveGateStage === 'pin') {
+      const entered = pinInput?.value || '';
+      const valid = await verifyOutletPin(entered);
+      if (!valid) {
+        if (pinErr) {
+          pinErr.classList.remove('hidden');
+        }
+        if (pinInput) {
+          pinInput.value = '';
+          pinInput.focus();
+        }
+        return;
+      }
+
+      // Advance to Step 2/2 Final Confirmation (never triggers outlet yet!)
+      _valveGateStage = 'final';
+      if (pinGroup) pinGroup.classList.add('hidden');
+      if (pinErr) pinErr.classList.add('hidden');
+      if (titleEl) titleEl.textContent = 'Passcode Verified (Step 2/2) — Confirm Open?';
+      if (descEl) descEl.textContent = 'Final Confirmation: Are you sure you want to OPEN the outlet valve (GPIO 23 relay ON)?';
+      if (confirmBtn) confirmBtn.textContent = 'CONFIRM OPEN OUTLET';
+      return;
+    }
+
+    await _doValveAction();
+  };
 }
 
 async function _doValveAction() {
@@ -3740,6 +3848,11 @@ async function _doValveAction() {
 
 function _closeConfirm() {
   document.getElementById('confirm-modal')?.classList.add('hidden');
+  document.getElementById('confirm-pin-group')?.classList.add('hidden');
+  document.getElementById('confirm-pin-error')?.classList.add('hidden');
+  const pinInput = document.getElementById('confirm-pin-input');
+  if (pinInput) pinInput.value = '';
+  _valveGateStage = 'final';
 }
 
 // ---- Safety Alerts ----
@@ -3748,9 +3861,14 @@ function _updateAlerts(data, fill) {
   if (!section) return;
   const alerts = [];
 
-  const methSt = methanStatus(data.methane);
-  if (methSt.cls === 'warning') alerts.push({ type: 'warning', title: '⚠ HIGH METHANE LEVEL', desc: 'Methane is elevated. Check system ventilation.' });
-  if (methSt.cls === 'danger') alerts.push({ type: 'danger', title: '⚠ CRITICAL METHANE', desc: 'Methane level is dangerously high! Ventilate area immediately.' });
+  // Raw uncalibrated MQ-4 ADC rises naturally during biogas buildup (no false CRITICAL alarm)
+  if ((Number(data.methane) || 0) >= 3800) {
+    alerts.push({
+      type: 'warning',
+      title: 'ℹ HIGH RAW METHANE ADC (UNCALIBRATED SENSOR)',
+      desc: `Current raw MQ-4 value is ${fmt(data.methane, 0)} / 4095 ADC. Confirm physical drum pressure and ventilation.`,
+    });
+  }
 
   const preSt = pressureStatus(data.pressure);
   if (preSt.cls === 'danger') alerts.push({ type: 'danger', title: '⚠ HIGH DRUM PRESSURE', desc: 'Drum pressure is above safe threshold. Check relief valve.' });
