@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   estimateGasProductionHours,
   methaneAdcDisplay,
+  filterUltrasonicReading,
   tempDiffStatus,
   verifyOutletPin,
 } from './utils.js';
@@ -32,15 +33,44 @@ test('estimateGasProductionHours reduces runtime in poor operating conditions', 
   assert.match(result.label, /LOW|POOR|CRITICAL/);
 });
 
-test('methaneAdcDisplay reports raw 3000+ uncalibrated ADC without critical danger alert', () => {
+test('methaneAdcDisplay computes pin voltage and 4095 hardware limit honestly', () => {
   const baseline = methaneAdcDisplay(450);
   assert.equal(baseline.cls, 'normal');
   assert.equal(baseline.label, 'BASELINE ADC');
+  assert.equal(baseline.saturated, false);
 
   const highBuildUp = methaneAdcDisplay(3150);
   assert.equal(highBuildUp.cls, 'normal');
   assert.equal(highBuildUp.label, 'HIGH GAS (RAW ADC)');
-  assert.match(highBuildUp.note, /Uncalibrated/i);
+  assert.equal(highBuildUp.pinVolts, 2.54);
+
+  const saturated = methaneAdcDisplay(4095);
+  assert.equal(saturated.label, '3.3V ADC CEILING');
+  assert.equal(saturated.pinVolts, 3.3);
+  assert.equal(saturated.saturated, true);
+});
+
+test('filterUltrasonicReading holds last stable level on 0% / 100% condensation spikes', () => {
+  const splash = filterUltrasonicReading({
+    distance: 0.4,
+    distanceValid: true,
+    drumHeight: 80,
+    lastStableDistance: 36,
+    consecutiveSpikes: 0,
+  });
+  assert.equal(splash.isGlitch, true);
+  assert.equal(splash.effectiveDistance, 36);
+  assert.equal(splash.effectiveFill, 55);
+
+  const lostEcho = filterUltrasonicReading({
+    distance: 150,
+    distanceValid: true,
+    drumHeight: 80,
+    lastStableDistance: 36,
+    consecutiveSpikes: 1,
+  });
+  assert.equal(lostEcho.isGlitch, true);
+  assert.equal(lostEcho.effectiveFill, 55);
 });
 
 test('tempDiffStatus computes exact Inner DS18B20 vs Outer DHT11 temperature difference', () => {

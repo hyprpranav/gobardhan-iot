@@ -46,7 +46,7 @@ import {
 import masterInoCode from '../esp32/gobardhan_esp32.ino?raw';
 import stepperInoCode from '../esp32/gobardhan_stepper_esp32.ino?raw';
 import {
-  calcFillPercent, methanStatus, methaneAdcDisplay, pressureStatus, slurryStatus,
+  calcFillPercent, methanStatus, methaneAdcDisplay, filterUltrasonicReading, pressureStatus, slurryStatus,
   tempStatus, tempDiffStatus, estimateGasProductionHours, verifyOutletPin,
   fmt, formatTime, formatDateTime, timeSince,
 } from './utils.js';
@@ -57,6 +57,8 @@ let drumHeight = 80; // cm — configurable
 let sensorData = null;
 let clockTimer = null;
 let _unsubs = [];
+let _lastStableDistance = null;
+let _ultrasonicGlitchCount = 0;
 
 // Deduplicated history store keyed by recordId
 const _historyMap = new Map();
@@ -152,6 +154,8 @@ export function renderDashboard(container, onLogout) {
   _oldestLoadedTs = null;
   _historyError = null;
   _historyLoading = true;
+  _lastStableDistance = null;
+  _ultrasonicGlitchCount = 0;
   _analyticsRecordsCache = [];
   _analyticsSelectedDay = '';
   _analyticsCalDate = new Date();
@@ -426,7 +430,7 @@ export function renderDashboard(container, onLogout) {
               <input type="number" id="drum-height-input" value="80" min="10" max="500" />
               <span>cm</span>
             </div>
-            <div class="sensor-card__source">HC-SR04 Ultrasonic (Trig: 5, Echo: 18)</div>
+            <div class="sensor-card__source" id="slurry-sensor-source">HC-SR04 Ultrasonic (Trig: 5, Echo: 18)</div>
           </div>
 
           <!-- Methane Card -->
@@ -435,12 +439,16 @@ export function renderDashboard(container, onLogout) {
               <div class="sensor-card__icon">${icons.flame}</div>
               <span class="sensor-card__status-badge normal" id="methane-badge">BASELINE ADC</span>
             </div>
-            <div class="sensor-card__title">Methane Level (Raw ADC)</div>
+            <div class="sensor-card__title">Methane Level (Raw 12-bit ADC)</div>
             <div>
               <span class="sensor-card__value" id="methane-val">--</span>
-              <span class="sensor-card__unit">ADC</span>
+              <span class="sensor-card__unit" id="methane-unit">ADC</span>
             </div>
-            <div class="sensor-card__note" id="methane-adc-note">Uncalibrated MQ-4 raw value (0–4095 scale)</div>
+            <div class="temp-diff-breakdown">
+              <span>ADC Max: <strong id="methane-raw-adc">-- / 4095</strong></span>
+              <span>Pin Voltage: <strong id="methane-pin-volts">-- V</strong></span>
+            </div>
+            <div class="sensor-card__note" id="methane-adc-note">Uncalibrated MQ-4 raw ESP32 value (0–4095 = 0–3.30V)</div>
             <div class="sensor-card__source">MQ-4 Gas Sensor (Analog Pin 34)</div>
           </div>
 
@@ -3543,12 +3551,26 @@ function _escapeHtml(str) {
 
 // ---- Update UI with Sensor Data ----
 function _updateUI(data, pushChart = true) {
-  const fill = calcFillPercent(data.distance, drumHeight);
+  const distanceValid = data.readings?.distance?.status ? data.readings.distance.status === 'valid' : true;
+  const ultra = filterUltrasonicReading({
+    distance: data.distance,
+    distanceValid,
+    drumHeight,
+    lastStableDistance: _lastStableDistance,
+    consecutiveSpikes: _ultrasonicGlitchCount,
+  });
+  _ultrasonicGlitchCount = ultra.nextConsecutiveSpikes;
+  if (!ultra.isGlitch) {
+    _lastStableDistance = ultra.effectiveDistance;
+  }
+  const fill = ultra.effectiveFill;
+
+  const methSt = methaneAdcDisplay(data.methane);
 
   const sumLevel = document.getElementById('sum-level');
   if (sumLevel) sumLevel.textContent = `${fmt(fill)}%`;
   const sumLevelSub = document.getElementById('sum-level-sub');
-  if (sumLevelSub) sumLevelSub.textContent = slurryStatus(fill).label;
+  if (sumLevelSub) sumLevelSub.textContent = ultra.isGlitch ? 'Echo Stabilized' : slurryStatus(fill).label;
 
   const sumMethane = document.getElementById('sum-methane');
   if (sumMethane) sumMethane.textContent = fmt(data.methane, 0);
@@ -3557,21 +3579,30 @@ function _updateUI(data, pushChart = true) {
   if (sumPressure) sumPressure.textContent = fmt(data.pressure);
 
   const slurrySt = slurryStatus(fill);
-  _setCardStatus('card-slurry', slurrySt.cls);
-  _setBadge('slurry-badge', slurrySt.label, slurrySt.cls);
+  _setCardStatus('card-slurry', ultra.isGlitch ? 'warning' : slurrySt.cls);
+  _setBadge('slurry-badge', ultra.isGlitch ? 'ECHO GLITCH' : slurrySt.label, ultra.isGlitch ? 'warning' : slurrySt.cls);
   document.getElementById('slurry-pct').textContent = fmt(fill);
-  document.getElementById('slurry-dist').textContent = fmt(data.distance);
+  document.getElementById('slurry-dist').textContent = fmt(ultra.effectiveDistance);
   document.getElementById('fill-pct-label').textContent = `${fmt(fill)}%`;
+  const slurrySrcEl = document.getElementById('slurry-sensor-source');
+  if (slurrySrcEl) {
+    slurrySrcEl.textContent = ultra.isGlitch
+      ? `HC-SR04 Glitch: ${ultra.reason}`
+      : 'HC-SR04 Ultrasonic (Trig: 5, Echo: 18)';
+  }
 
   const fillBar = document.getElementById('fill-bar');
   const tankFill = document.getElementById('tank-fill');
   if (fillBar) { fillBar.style.width = `${fill}%`; fillBar.className = `fill-progress__fill ${_fillClass(fill)}`; }
   if (tankFill) { tankFill.style.height = `${fill}%`; tankFill.className = `tank-fill ${_fillClass(fill)}`; }
 
-  const methSt = methaneAdcDisplay(data.methane);
   _setCardStatus('card-methane', methSt.cls);
   _setBadge('methane-badge', methSt.label, methSt.cls);
   document.getElementById('methane-val').textContent = fmt(data.methane, 0);
+  const methRawEl = document.getElementById('methane-raw-adc');
+  if (methRawEl) methRawEl.textContent = `${fmt(data.methane, 0)} / 4095`;
+  const methVoltsEl = document.getElementById('methane-pin-volts');
+  if (methVoltsEl) methVoltsEl.textContent = methSt.saturated ? '>= 3.30 V' : `${methSt.pinVolts.toFixed(2)} V`;
   const methNoteEl = document.getElementById('methane-adc-note');
   if (methNoteEl) methNoteEl.textContent = methSt.note;
 
@@ -3618,7 +3649,7 @@ function _updateUI(data, pushChart = true) {
   _syncControlState('grinder', data.grinder);
   _syncValveState(data.outlet);
 
-  _updateAlerts(data, fill);
+  _updateAlerts(data, fill, ultra.isGlitch);
 
   if (pushChart) pushDataPoint(data, fill);
 }
@@ -3856,17 +3887,16 @@ function _closeConfirm() {
 }
 
 // ---- Safety Alerts ----
-function _updateAlerts(data, fill) {
+function _updateAlerts(data, fill, slurryGlitch = false) {
   const section = document.getElementById('alert-section');
   if (!section) return;
   const alerts = [];
 
-  // Raw uncalibrated MQ-4 ADC rises naturally during biogas buildup (no false CRITICAL alarm)
-  if ((Number(data.methane) || 0) >= 3800) {
+  if ((Number(data.methane) || 0) >= 4090) {
     alerts.push({
       type: 'warning',
-      title: 'ℹ HIGH RAW METHANE ADC (UNCALIBRATED SENSOR)',
-      desc: `Current raw MQ-4 value is ${fmt(data.methane, 0)} / 4095 ADC. Confirm physical drum pressure and ventilation.`,
+      title: 'ℹ MQ-4 AT ESP32 HARDWARE LIMIT (4095 ADC = 3.30V)',
+      desc: 'ESP32 12-bit ADC cannot exceed 4095 even if 5V MQ-4 voltage rises higher. Use BMP180 Drum Pressure to monitor continued gas buildup until a resistor divider is wired.',
     });
   }
 
@@ -3874,9 +3904,17 @@ function _updateAlerts(data, fill) {
   if (preSt.cls === 'danger') alerts.push({ type: 'danger', title: '⚠ HIGH DRUM PRESSURE', desc: 'Drum pressure is above safe threshold. Check relief valve.' });
   if (preSt.cls === 'warning' && data.pressure < 950) alerts.push({ type: 'warning', title: '⚠ LOW PRESSURE', desc: 'Pressure reading is unusually low.' });
 
-  const slurrySt = slurryStatus(fill);
-  if (slurrySt.cls === 'warning') alerts.push({ type: 'warning', title: '⚠ SLURRY LEVEL HIGH', desc: `Tank is at ${fmt(fill)}%. Approaching maximum capacity.` });
-  if (slurrySt.cls === 'danger') alerts.push({ type: 'danger', title: '⚠ TANK NEAR FULL / FULL', desc: `Slurry is at ${fmt(fill)}%. Drain via outlet valve.` });
+  if (!slurryGlitch) {
+    const slurrySt = slurryStatus(fill);
+    if (slurrySt.cls === 'warning') alerts.push({ type: 'warning', title: '⚠ SLURRY LEVEL HIGH', desc: `Tank is at ${fmt(fill)}%. Approaching maximum capacity.` });
+    if (slurrySt.cls === 'danger') alerts.push({ type: 'danger', title: '⚠ TANK NEAR FULL / FULL', desc: `Slurry is at ${fmt(fill)}%. Drain via outlet valve.` });
+  } else {
+    alerts.push({
+      type: 'warning',
+      title: 'ℹ ULTRASONIC SENSOR INTERFERENCE (0% / 100% SPIKES)',
+      desc: 'HC-SR04 returned condensation/foam echo noise inside the closed digester. Holding last stable slurry estimate.',
+    });
+  }
 
   section.innerHTML = alerts.map((a) => `
     <div class="alert-banner ${a.type}">

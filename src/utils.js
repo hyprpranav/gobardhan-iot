@@ -189,32 +189,113 @@ export function clamp(value, min, max) {
  * critical alarms when raw ADC climbs into 2500–3600+ prior to ppm calibration.
  */
 export function methaneAdcDisplay(adc) {
-  const val = Number(adc) || 0;
+  const val = Math.max(0, Math.min(4095, Number(adc) || 0));
+  const pinVolts = +((val / 4095) * 3.3).toFixed(2);
+  const saturated = val >= 4090;
+
   if (val < 800) {
     return {
       label: 'BASELINE ADC',
       cls: 'normal',
-      note: 'Raw uncalibrated ADC baseline (0–4095 scale)',
+      pinVolts,
+      saturated: false,
+      note: `Pin GPIO 34: ${pinVolts.toFixed(2)}V / 3.30V • Uncalibrated baseline`,
     };
   }
   if (val < 2200) {
     return {
       label: 'ACTIVE GAS (ADC)',
       cls: 'normal',
-      note: 'Raw uncalibrated ADC — anaerobic gas building up',
+      pinVolts,
+      saturated: false,
+      note: `Pin GPIO 34: ${pinVolts.toFixed(2)}V / 3.30V • Anaerobic gas building up`,
     };
   }
   if (val < 3700) {
     return {
       label: 'HIGH GAS (RAW ADC)',
       cls: 'normal',
-      note: 'Uncalibrated MQ-4 raw ADC trend — confirm via drum pressure',
+      pinVolts,
+      saturated: false,
+      note: `Pin GPIO 34: ${pinVolts.toFixed(2)}V / 3.30V • Strong uncalibrated buildup`,
+    };
+  }
+  if (!saturated) {
+    return {
+      label: 'NEAR 3.3V LIMIT',
+      cls: 'warning',
+      pinVolts,
+      saturated: false,
+      note: `Pin GPIO 34: ${pinVolts.toFixed(2)}V / 3.30V • Approaching ESP32 12-bit ADC ceiling (4095)`,
     };
   }
   return {
-    label: 'PEAK RAW ADC',
+    label: '3.3V ADC CEILING',
     cls: 'warning',
-    note: 'Near 12-bit ADC ceiling (4095) — sensor uncalibrated, check ventilation',
+    pinVolts: 3.3,
+    saturated: true,
+    note: 'ESP32 12-bit hardware ADC maxed at 4095 (3.30V). Output may be higher (>3.3V), track BMP180 pressure for further buildup.',
+  };
+}
+
+/**
+ * Filter HC-SR04 ultrasonic glitches caused by closed-drum condensation droplets
+ * (<= 1.5 cm -> 100%) or absorbed/missed foam echoes (>= drumHeight -> 0%).
+ */
+export function filterUltrasonicReading({
+  distance,
+  distanceValid = true,
+  drumHeight = 80,
+  lastStableDistance = null,
+  consecutiveSpikes = 0,
+} = {}) {
+  const rawDist = Number(distance);
+  const rawFill = calcFillPercent(rawDist, drumHeight);
+
+  if (!Number.isFinite(rawDist) || !distanceValid) {
+    const fallbackDist = lastStableDistance ?? rawDist;
+    return {
+      effectiveDistance: fallbackDist,
+      effectiveFill: calcFillPercent(fallbackDist, drumHeight),
+      isGlitch: true,
+      nextConsecutiveSpikes: consecutiveSpikes + 1,
+      reason: 'Echo timeout (sensor returned invalid read)',
+    };
+  }
+
+  // Condensation on transducer face or missed open-foam bounce (> drumHeight + 10cm)
+  const outOfPhysicalDrum = rawDist <= 1.5 || rawDist > (drumHeight + 10);
+  const lastFill = lastStableDistance !== null ? calcFillPercent(lastStableDistance, drumHeight) : null;
+  const suddenJump = lastFill !== null && Math.abs(rawFill - lastFill) >= 35;
+
+  if ((outOfPhysicalDrum || suddenJump) && lastStableDistance !== null && consecutiveSpikes < 5) {
+    return {
+      effectiveDistance: lastStableDistance,
+      effectiveFill: lastFill,
+      isGlitch: true,
+      nextConsecutiveSpikes: consecutiveSpikes + 1,
+      reason: rawDist <= 1.5
+        ? `Condensation/splash spike (${rawDist.toFixed(1)} cm -> 100%) filtered`
+        : `Lost/foam echo spike (${rawDist.toFixed(1)} cm -> ${rawFill.toFixed(0)}%) filtered`,
+    };
+  }
+
+  if (outOfPhysicalDrum && lastStableDistance === null) {
+    return {
+      effectiveDistance: rawDist,
+      effectiveFill: rawFill,
+      isGlitch: true,
+      nextConsecutiveSpikes: 1,
+      reason: `Implausible tank read (${rawDist.toFixed(1)} cm) — condensation or echo loss`,
+    };
+  }
+
+  return {
+    effectiveDistance: rawDist,
+    effectiveFill: rawFill,
+    isGlitch: false,
+    nextConsecutiveSpikes: 0,
+    reason: null,
   };
 }
 
